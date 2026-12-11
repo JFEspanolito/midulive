@@ -41,6 +41,9 @@ mod ui;
 #[path = "backend_windows/engine/mod.rs"]
 mod windows_engine;
 #[cfg(target_os = "windows")]
+#[path = "backend_windows/performance.rs"]
+mod windows_performance;
+#[cfg(target_os = "windows")]
 #[path = "backend_windows/bootstrap.rs"]
 mod windows_bootstrap;
 
