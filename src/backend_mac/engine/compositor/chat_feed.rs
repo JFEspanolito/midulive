@@ -369,8 +369,8 @@ impl Logos {
             return logo.clone();
         }
         let file: &[u8] = match platform {
-            Platform::Twitch => include_bytes!("../../../resources/platforms/twitch.png"),
-            Platform::YouTube => include_bytes!("../../../resources/platforms/youtube.png"),
+            Platform::Twitch => include_bytes!("../../../../resources/platforms/twitch.png"),
+            Platform::YouTube => include_bytes!("../../../../resources/platforms/youtube.png"),
             _ => return None,
         };
         let logo = platform::cg::decode_image(file);

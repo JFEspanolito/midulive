@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 
 /// Nombre (sin los dos puntos) → imagen en yt3.ggpht.com.
 static EMOJIS: LazyLock<HashMap<&str, &str>> = LazyLock::new(|| {
-    include_str!("../../resources/youtube-emojis.tsv").lines().filter_map(|line| line.split_once('\t')).collect()
+    include_str!("../../../resources/youtube-emojis.tsv").lines().filter_map(|line| line.split_once('\t')).collect()
 });
 
 /// Los emojis de `text`, en orden: qué parte ocupan (en bytes) y la URL de su imagen.

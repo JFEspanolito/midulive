@@ -121,7 +121,7 @@ impl AppIcon {
 macro_rules! embedded_icons {
     ($($name:literal),* $(,)?) => {
         &[$((concat!("midulive/", $name, ".svg"),
-            include_bytes!(concat!("../../resources/icons/", $name, ".svg")) as &[u8])),*]
+            include_bytes!(concat!("../../../resources/icons/", $name, ".svg")) as &[u8])),*]
     };
 }
 
@@ -135,13 +135,13 @@ const ICONS: &[(&str, &[u8])] = embedded_icons![
 /// Logos oficiales a color (Simple Icons, CC0). Se pintan con `img()`, que
 /// respeta los colores del SVG; `svg()` sólo admite un color.
 const PLATFORM_LOGOS: &[(&str, &[u8])] = &[
-    ("midulive/platforms/youtube.svg", include_bytes!("../../resources/platforms/youtube.svg")),
-    ("midulive/platforms/twitch.svg", include_bytes!("../../resources/platforms/twitch.svg")),
-    ("midulive/platforms/kick.svg", include_bytes!("../../resources/platforms/kick.svg")),
-    ("midulive/platforms/instagram.svg", include_bytes!("../../resources/platforms/instagram.svg")),
-    ("midulive/platforms/tiktok.svg", include_bytes!("../../resources/platforms/tiktok.svg")),
-    ("midulive/platforms/x.svg", include_bytes!("../../resources/platforms/x.svg")),
-    ("midulive/platforms/facebook.svg", include_bytes!("../../resources/platforms/facebook.svg")),
+    ("midulive/platforms/youtube.svg", include_bytes!("../../../resources/platforms/youtube.svg")),
+    ("midulive/platforms/twitch.svg", include_bytes!("../../../resources/platforms/twitch.svg")),
+    ("midulive/platforms/kick.svg", include_bytes!("../../../resources/platforms/kick.svg")),
+    ("midulive/platforms/instagram.svg", include_bytes!("../../../resources/platforms/instagram.svg")),
+    ("midulive/platforms/tiktok.svg", include_bytes!("../../../resources/platforms/tiktok.svg")),
+    ("midulive/platforms/x.svg", include_bytes!("../../../resources/platforms/x.svg")),
+    ("midulive/platforms/facebook.svg", include_bytes!("../../../resources/platforms/facebook.svg")),
 ];
 
 /// Morado de Twitch.

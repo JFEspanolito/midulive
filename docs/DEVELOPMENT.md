@@ -116,28 +116,37 @@ cargo test --release ui_frame_costs -- --ignored --nocapture               # CPU
 
 ```
 src/
-  config.rs            persistent settings (scenes, sources, destinations, output)
-  i18n.rs              English / Spanish UI text
-  engine/
-    core.rs            compositing thread (two canvases, transitions), encoding, adaptive bitrate, stats
-    compositor.rs      Metal → NV12 compositing (masks, borders, shadows, person cutout)
-    segment.rs         background removal with Vision
-    browser.rs         browser source (offscreen WKWebView)
-    devices.rs         ScreenCaptureKit (screen, window, audio) and AVFoundation (camera, mic)
-    video_encoder.rs   VideoToolbox (H.264 / HEVC)
-    enhanced.rs        Twitch Enhanced Broadcasting (multitrack Enhanced RTMP)
-    audio.rs           mixer and AAC (AudioToolbox)
-    rtmp.rs, flv.rs    RTMP(S) client, FLV / AMF0
-    output.rs          multistream fan-out with reconnection
-    recorder.rs        MP4 / FLV recording
-  twitch/              OAuth (device code), Helix API, IRC chat, chat commands
-  youtube/             OAuth (PKCE, local port), Data API, chat polling
-  ui/                  GPUI interface
+  main.rs              application entry point and module paths
+  common/
+    config.rs            persistent settings (scenes, sources, destinations, output)
+    i18n.rs              English / Spanish UI text
+    logging.rs           application logging
+    obs_import.rs        OBS scene import
+    twitch/              OAuth (device code), Helix API, IRC chat, chat commands
+    youtube/             OAuth (PKCE, local port), Data API, chat polling
+    ui/                  GPUI interface
+  backend_mac/
+    engine/
+      core.rs            compositing thread (two canvases, transitions), encoding, adaptive bitrate, stats
+      compositor.rs      Metal → NV12 compositing (masks, borders, shadows, person cutout)
+      segment.rs         background removal with Vision
+      browser.rs         browser source (offscreen WKWebView)
+      devices.rs         ScreenCaptureKit (screen, window, audio) and AVFoundation (camera, mic)
+      video_encoder.rs   VideoToolbox (H.264 / HEVC)
+      enhanced.rs        Twitch Enhanced Broadcasting (multitrack Enhanced RTMP)
+      audio.rs           mixer and AAC (AudioToolbox)
+      rtmp.rs, flv.rs     RTMP(S) client, FLV / AMF0
+      output.rs          multistream fan-out with reconnection
+      recorder.rs        MP4 / FLV recording
+    selftest.rs          native engine self-test
+    update.rs            macOS application updates
 vendor/gpui-pre/       GPUI 0.3.12 with performance patches (see its MIDULIVE.md)
 crates/platform/       safe wrappers over macOS frameworks: all `unsafe` FFI lives here
 ```
 
 The app crate has no `unsafe` code: `src/main.rs` declares `#![forbid(unsafe_code)]`. Everything that needs it (C calls, Objective-C methods `objc2` doesn't cover yet, delegates, `CVPixelBuffer` memory) lives in `crates/platform`, with a `SAFETY` comment on every block (`cargo clippy -p midulive-platform -- -W clippy::undocumented_unsafe_blocks`).
+
+This is a source-file organization only. Modules in `src/common` still use macOS APIs; this layout does not add Windows support.
 
 ## Translations
 

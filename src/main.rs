@@ -5,16 +5,26 @@
 //! los frameworks del sistema) vive en `crates/platform`, tras APIs seguras.
 #![forbid(unsafe_code)]
 
+#[path = "common/i18n.rs"]
 #[macro_use]
 mod i18n;
+#[path = "common/config.rs"]
 mod config;
+#[path = "backend_mac/engine/mod.rs"]
 mod engine;
+#[path = "common/logging.rs"]
 mod logging;
+#[path = "common/obs_import.rs"]
 mod obs_import;
+#[path = "backend_mac/selftest.rs"]
 mod selftest;
+#[path = "common/twitch/mod.rs"]
 mod twitch;
+#[path = "backend_mac/update.rs"]
 mod update;
+#[path = "common/youtube/mod.rs"]
 mod youtube;
+#[path = "common/ui/mod.rs"]
 mod ui;
 
 fn main() {
