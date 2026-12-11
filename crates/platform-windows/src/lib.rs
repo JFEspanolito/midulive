@@ -3,7 +3,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use raw_window_handle::{RawWindowHandle, WindowHandle};
-use std::{marker::PhantomData, rc::Rc};
+use std::{marker::PhantomData, rc::Rc, sync::Arc};
 use windows::{
     Win32::{
         Foundation::{E_FAIL, E_INVALIDARG, HMODULE, HWND},
@@ -60,14 +60,14 @@ impl Drop for ChildWindow {
     }
 }
 
-struct Frame {
-    texture: ID3D11Texture2D,
-    view: ID3D11RenderTargetView,
-    back_buffer: ID3D11Texture2D,
-}
+mod frames;
+use frames::FramePool;
+pub use frames::{AdapterInfo, GpuFrame};
 
 struct Gpu {
-    frame: Option<Frame>,
+    back_buffer: Option<ID3D11Texture2D>,
+    pool: FramePool,
+    identity: Arc<()>,
     swap_chain: IDXGISwapChain,
     context: ID3D11DeviceContext,
     device: ID3D11Device,
@@ -113,7 +113,9 @@ impl Gpu {
             )?;
         }
         Ok(Self {
-            frame: None,
+            back_buffer: None,
+            pool: FramePool::default(),
+            identity: Arc::new(()),
             swap_chain: swap_chain.ok_or_else(|| Error::from_hresult(E_FAIL))?,
             context: context.ok_or_else(|| Error::from_hresult(E_FAIL))?,
             device: device.ok_or_else(|| Error::from_hresult(E_FAIL))?,
@@ -122,11 +124,11 @@ impl Gpu {
     }
 
     fn resize(&mut self, width: u32, height: u32) -> Result<()> {
-        if self.dimensions == (width, height) && self.frame.is_some() {
+        if self.dimensions == (width, height) && self.back_buffer.is_some() {
             return Ok(());
         }
         // Drop every back-buffer reference before resizing the swap chain.
-        self.frame = None;
+        self.back_buffer = None;
         self.dimensions = (0, 0);
         // SAFETY: no back-buffer views or bindings escape this owner. Sizes were validated by the caller.
         unsafe {
@@ -138,55 +140,25 @@ impl Gpu {
                 DXGI_SWAP_CHAIN_FLAG(0),
             )?;
         }
-        let descriptor = D3D11_TEXTURE2D_DESC {
-            Width: width,
-            Height: height,
-            MipLevels: 1,
-            ArraySize: 1,
-            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-            SampleDesc: DXGI_SAMPLE_DESC {
-                Count: 1,
-                Quality: 0,
-            },
-            Usage: D3D11_USAGE_DEFAULT,
-            BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
-            ..Default::default()
-        };
-        let (mut texture, mut view) = (None, None);
-        // SAFETY: the device is live, descriptors are initialized, and outputs are valid writable slots.
-        unsafe {
-            self.device
-                .CreateTexture2D(&descriptor, None, Some(&mut texture))?;
-        }
-        let texture = texture.ok_or_else(|| Error::from_hresult(E_FAIL))?;
-        // SAFETY: the texture belongs to this device and supports render-target views.
-        unsafe {
-            self.device
-                .CreateRenderTargetView(&texture, None, Some(&mut view))?;
-        }
-        // SAFETY: buffer zero exists in the initialized two-buffer swap chain.
-        let back_buffer = unsafe { self.swap_chain.GetBuffer::<ID3D11Texture2D>(0)? };
-        self.frame = Some(Frame {
-            texture,
-            view: view.ok_or_else(|| Error::from_hresult(E_FAIL))?,
-            back_buffer,
-        });
+        // SAFETY: buffer zero exists and remains exclusively owned by this swap-chain wrapper.
+        self.back_buffer = Some(unsafe { self.swap_chain.GetBuffer::<ID3D11Texture2D>(0)? });
         self.dimensions = (width, height);
         Ok(())
     }
 
-    fn present(&self, color: [f32; 4]) -> Result<()> {
-        let frame = self
-            .frame
+    fn present(&self, frame: &GpuFrame) -> Result<bool> {
+        let back_buffer = self
+            .back_buffer
             .as_ref()
             .ok_or_else(|| Error::from_hresult(E_FAIL))?;
-        // SAFETY: all resources share this device, dimensions, format, sample count and UI thread.
-        // Render into a reusable GPU texture, then copy GPU-to-GPU into the presentation buffer.
+        // SAFETY: resources were checked for device identity, size and format by the caller.
+        // All writes/copies are submitted to this UI-owned immediate context in order.
         unsafe {
-            self.context.ClearRenderTargetView(&frame.view, &color);
             self.context
-                .CopyResource(&frame.back_buffer, &frame.texture);
-            self.swap_chain.Present(1, DXGI_PRESENT(0)).ok()
+                .CopyResource(back_buffer, &frame.resource.texture);
+            let status = self.swap_chain.Present(1, DXGI_PRESENT(0));
+            status.ok()?;
+            Ok(status == windows::core::HRESULT(0))
         }
     }
 }
@@ -202,7 +174,7 @@ pub struct GpuPreview {
 impl GpuPreview {
     pub fn adapter_name(&self) -> Result<String> {
         let dxgi: IDXGIDevice = self.gpu.device.cast()?;
-        // SAFETY: the device owns this adapter, and the returned descriptor contains an inline UTF-16 name.
+        // SAFETY: the live device owns this adapter; the name is an inline UTF-16 array.
         let description = unsafe { dxgi.GetAdapter()?.GetDesc()? };
         let length = description
             .Description
@@ -210,6 +182,36 @@ impl GpuPreview {
             .position(|&c| c == 0)
             .unwrap_or(description.Description.len());
         Ok(String::from_utf16_lossy(&description.Description[..length]))
+    }
+
+    pub fn adapter_info(&self) -> Result<AdapterInfo> {
+        let dxgi: IDXGIDevice = self.gpu.device.cast()?;
+        // SAFETY: read-only queries against the live device on its creating thread.
+        let (description, feature_level, format_support) = unsafe {
+            (
+                dxgi.GetAdapter()?.GetDesc()?,
+                self.gpu.device.GetFeatureLevel(),
+                self.gpu
+                    .device
+                    .CheckFormatSupport(DXGI_FORMAT_B8G8R8A8_UNORM)?,
+            )
+        };
+        let length = description
+            .Description
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(description.Description.len());
+        Ok(AdapterInfo {
+            name: String::from_utf16_lossy(&description.Description[..length]),
+            luid: ((description.AdapterLuid.HighPart as u64) << 32)
+                | description.AdapterLuid.LowPart as u64,
+            dedicated_video_memory_bytes: description.DedicatedVideoMemory,
+            dedicated_system_memory_bytes: description.DedicatedSystemMemory,
+            shared_system_memory_bytes: description.SharedSystemMemory,
+            feature_level: feature_level.0 as u32,
+            bgra8_texture2d: format_support & D3D11_FORMAT_SUPPORT_TEXTURE2D.0 as u32 != 0,
+            bgra8_render_target: format_support & D3D11_FORMAT_SUPPORT_RENDER_TARGET.0 as u32 != 0,
+        })
     }
 
     pub fn attach(parent: WindowHandle<'_>) -> Result<Self> {
@@ -262,20 +264,61 @@ impl GpuPreview {
         {
             return Err(Error::from_hresult(E_INVALIDARG));
         }
-        // SAFETY: the child is owned by this UI thread; dimensions fit i32 and no pointers are passed.
+        if let Some(frame) = self.render_frame(width, height, color, 0)? {
+            self.present_frame(x, y, &frame)?;
+        }
+        Ok(())
+    }
+
+    /// Render into the three-slot pool. Exhaustion and zero sizes return immediately.
+    pub fn render_frame(
+        &mut self,
+        width: u32,
+        height: u32,
+        color: [f32; 4],
+        pts_ns: u64,
+    ) -> Result<Option<GpuFrame>> {
+        if width == 0 || height == 0 {
+            return Ok(None);
+        }
+        if width > 16384
+            || height > 16384
+            || color
+                .iter()
+                .any(|c| !c.is_finite() || !(0.0..=1.0).contains(c))
+        {
+            return Err(Error::from_hresult(E_INVALIDARG));
+        }
+        self.gpu.pool.render(
+            &self.gpu.device,
+            &self.gpu.context,
+            &self.gpu.identity,
+            width,
+            height,
+            color,
+            pts_ns,
+        )
+    }
+
+    /// Present only frames created by this preview. No foreign-device copy is submitted.
+    pub fn present_frame(&mut self, x: i32, y: i32, frame: &GpuFrame) -> Result<bool> {
+        if !Arc::ptr_eq(&self.gpu.identity, &frame.resource.device_identity) {
+            return Err(Error::from_hresult(E_INVALIDARG));
+        }
+        // SAFETY: UI ownership guarantees live HWND access and dimensions fit i32.
         unsafe {
             SetWindowPos(
                 self.child.0,
                 None,
                 x,
                 y,
-                width as i32,
-                height as i32,
+                frame.width() as i32,
+                frame.height() as i32,
                 SWP_NOACTIVATE | SWP_NOZORDER,
             )?;
         }
-        self.gpu.resize(width, height)?;
-        self.gpu.present(color)
+        self.gpu.resize(frame.width(), frame.height())?;
+        self.gpu.present(frame)
     }
 }
 
@@ -284,6 +327,123 @@ mod tests {
     use super::*;
     use raw_window_handle::Win32WindowHandle;
     use std::num::NonZeroIsize;
+
+    fn test_parent() -> Result<ChildWindow> {
+        // SAFETY: creates an owned test window using a built-in class and no user pointers.
+        Ok(ChildWindow(unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("STATIC"),
+                w!("Frame pool test"),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                128,
+                128,
+                None,
+                None,
+                None,
+                None,
+            )?
+        }))
+    }
+
+    fn test_preview(parent: &ChildWindow) -> Result<GpuPreview> {
+        let raw = Win32WindowHandle::new(NonZeroIsize::new(parent.0.0 as isize).unwrap());
+        // SAFETY: the test owner keeps the parent live until the preview is dropped.
+        GpuPreview::attach(unsafe { WindowHandle::borrow_raw(RawWindowHandle::Win32(raw)) })
+    }
+
+    fn read_pixel(preview: &GpuPreview, frame: &GpuFrame) -> Result<[u8; 4]> {
+        let descriptor = D3D11_TEXTURE2D_DESC {
+            Width: frame.width(),
+            Height: frame.height(),
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_STAGING,
+            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+            ..Default::default()
+        };
+        let mut staging = None;
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        // SAFETY: test-only CPU readback on the owning context, with matching resource layout.
+        unsafe {
+            preview
+                .gpu
+                .device
+                .CreateTexture2D(&descriptor, None, Some(&mut staging))?;
+            let staging = staging.unwrap();
+            preview
+                .gpu
+                .context
+                .CopyResource(&staging, &frame.resource.texture);
+            preview
+                .gpu
+                .context
+                .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+            let pixel = std::slice::from_raw_parts(mapped.pData.cast::<u8>(), 4)
+                .try_into()
+                .unwrap();
+            preview.gpu.context.Unmap(&staging, 0);
+            Ok(pixel)
+        }
+    }
+
+    #[test]
+    fn retained_frames_bound_the_pool_and_survive_resize() -> Result<()> {
+        let parent = test_parent()?;
+        let mut preview = test_preview(&parent)?;
+        let first = preview
+            .render_frame(16, 16, [1.0, 0.0, 0.0, 1.0], 7)?
+            .unwrap();
+        let held = first.clone();
+        let second = preview
+            .render_frame(16, 16, [0.0, 1.0, 0.0, 1.0], 8)?
+            .unwrap();
+        let third = preview
+            .render_frame(16, 16, [0.0, 0.0, 1.0, 1.0], 9)?
+            .unwrap();
+        assert!(preview.render_frame(16, 16, [0.0; 4], 10)?.is_none());
+        assert_eq!((held.width(), held.height(), held.pts_ns()), (16, 16, 7));
+        drop(first);
+        assert!(preview.render_frame(16, 16, [0.0; 4], 11)?.is_none());
+        let released_identity = Arc::as_ptr(&second.resource);
+        drop(second);
+        let reused = preview.render_frame(16, 16, [0.0; 4], 12)?.unwrap();
+        assert_eq!(Arc::as_ptr(&reused.resource), released_identity);
+        assert_eq!(read_pixel(&preview, &held)?, [0, 0, 255, 255]);
+        assert!(preview.render_frame(16385, 16, [0.0; 4], 12).is_err());
+        assert!(preview.render_frame(16, 16, [f32::NAN; 4], 12).is_err());
+        assert!(preview.render_frame(0, 16, [0.0; 4], 12)?.is_none());
+        assert_eq!(read_pixel(&preview, &held)?, [0, 0, 255, 255]);
+        let resized = preview.render_frame(24, 20, [0.0; 4], 13)?.unwrap();
+        assert_eq!((resized.width(), resized.height()), (24, 20));
+        assert_eq!(read_pixel(&preview, &held)?, [0, 0, 255, 255]);
+        preview.present_frame(0, 0, &held)?;
+        assert_eq!(read_pixel(&preview, &third)?, [255, 0, 0, 255]);
+        let other_parent = test_parent()?;
+        let mut other = test_preview(&other_parent)?;
+        assert!(other.present_frame(0, 0, &held).is_err());
+        let adapter = preview.adapter_info()?;
+        assert_eq!(adapter.name, preview.adapter_name()?);
+        assert_eq!(adapter.feature_level, D3D_FEATURE_LEVEL_11_0.0 as u32);
+        assert!(adapter.bgra8_texture2d && adapter.bgra8_render_target);
+        drop(preview);
+        std::thread::spawn(move || {
+            fn assert_send_sync<T: Send + Sync>() {}
+            assert_send_sync::<GpuFrame>();
+            assert_eq!((held.width(), held.height(), held.pts_ns()), (16, 16, 7));
+            drop(held);
+        })
+        .join()
+        .unwrap();
+        Ok(())
+    }
 
     #[test]
     fn hardware_frame_survives_resize_and_releases_its_child_window() -> Result<()> {
@@ -313,7 +473,7 @@ mod tests {
         for (width, height) in [(64, 48), (80, 60), (64, 48)] {
             preview.draw(0, 0, width, height, [0.25, 0.5, 0.75, 1.0])?;
             let gpu = &preview.gpu;
-            let frame = gpu.frame.as_ref().unwrap();
+            let frame = &gpu.pool.resources[0];
             let descriptor = D3D11_TEXTURE2D_DESC {
                 Width: width,
                 Height: height,
