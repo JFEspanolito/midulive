@@ -5,28 +5,44 @@
 //! los frameworks del sistema) vive en `crates/platform`, tras APIs seguras.
 #![forbid(unsafe_code)]
 
+#[cfg(target_os = "macos")]
 #[path = "common/i18n.rs"]
 #[macro_use]
 mod i18n;
+#[cfg(target_os = "macos")]
 #[path = "common/config.rs"]
 mod config;
+#[cfg(target_os = "macos")]
 #[path = "backend_mac/engine/mod.rs"]
 mod engine;
+#[cfg(target_os = "macos")]
 #[path = "common/logging.rs"]
 mod logging;
+#[cfg(target_os = "macos")]
 #[path = "common/obs_import.rs"]
 mod obs_import;
+#[cfg(target_os = "macos")]
 #[path = "backend_mac/selftest.rs"]
 mod selftest;
+#[cfg(target_os = "macos")]
 #[path = "common/twitch/mod.rs"]
 mod twitch;
+#[cfg(target_os = "macos")]
 #[path = "backend_mac/update.rs"]
 mod update;
+#[cfg(target_os = "macos")]
 #[path = "common/youtube/mod.rs"]
 mod youtube;
+#[cfg(target_os = "macos")]
 #[path = "common/ui/mod.rs"]
 mod ui;
 
+#[cfg(not(target_os = "macos"))]
+fn main() {
+    compile_error!("Midulive currently supports only macOS; no backend is implemented for this target.");
+}
+
+#[cfg(target_os = "macos")]
 fn main() {
     // WebKit (fuentes de navegador) usa en este proceso su propio asignador, cuyo
     // hilo de limpieza suspende periódicamente todos los hilos (también los de
@@ -75,6 +91,7 @@ fn main() {
 
 /// Reemplaza el proceso por el mismo ejecutable, con los mismos argumentos y
 /// `key=value` en el entorno. Sólo vuelve si no se pudo (y se sigue sin ella).
+#[cfg(target_os = "macos")]
 fn relaunch_with_env(key: &str, value: &str) {
     use std::os::unix::process::CommandExt;
     let Ok(exe) = std::env::current_exe() else { return };
