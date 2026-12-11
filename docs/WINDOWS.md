@@ -32,7 +32,7 @@ The preview alternates blue and green test frames. It does not capture the deskt
 
 The current GPUI snapshot accepts Apple pixel buffers in its public surface API; it has no public D3D11 texture import path. This preview therefore hosts a native child HWND inside the GPUI window. It does not modify the vendored renderer or upload CPU images to simulate native interoperability.
 
-The native preview owns one D3D11 hardware device/context and a two-buffer flip-model swap chain. A reusable BGRA GPU texture is cleared on the GPU and copied GPU-to-GPU into the presentation buffer. Resources are recreated on size changes, not per frame. The native type cannot move between threads. GPU resources are released before destroying the child window.
+The native preview owns one D3D11 hardware device/context and a two-buffer flip-model swap chain. A bounded three-texture BGRA pool produces immutable GPU frame leases. Textures are cleared on the GPU and copied GPU-to-GPU into the presentation buffer. Resources are recreated on size changes, not per frame; retained frames keep retired textures alive until their consumers release them. The context owner cannot move between threads. GPU resources owned by the preview are released before destroying the child window.
 
 The preview uses GPUI frame scheduling and synchronized presentation. Its parent bounds are converted to physical pixels for DPI-aware resizing. Minimized/zero-sized content performs no rendering work. No software rasterizer fallback is presented as hardware acceleration.
 
@@ -49,7 +49,17 @@ The minimal Windows bootstrap enables only the shared language and logging modul
 | `src/common/twitch/chat.rs` | Unix wakeup sockets need a Windows-compatible cancellation mechanism. |
 | `src/common/ui/**` | Native input, display/accessibility integration, detached workers and preview/engine types require their Windows counterparts. |
 
-These gates isolate the unfinished features from Windows startup. They do not make all of `common` portable. The 24 original Windows engine placeholder files remain empty.
+These gates isolate the unfinished features from Windows startup. They do not make all of `common` portable. The frame-foundation modules and facade are now implemented; 20 original Windows placeholder files remain empty.
+
+## Phase 2 Frame Foundations
+
+The preview now renders immutable native frames, publishes them through `FrameSlot<GpuFrame>`, and presents only newer generations. The production path uses an origin-based 60-fps tick grid and never waits for a pool slot or a new frame. Actual presentation status controls the smoke frame count; an occluded frame is not counted as presented.
+
+The native pool contains three textures at the current size. Retaining a clone prevents reuse; exhaustion returns `None` without growth. Resize creates a new pool while retained old frames keep their pixels and dimensions. This is a per-size pool bound, not a global limit on memory retained by consumers across repeated resizes.
+
+Windows capture keys, bounded PTS scheduling, standby pacing and drift-free monotonic clocks are implemented without Apple types. This milestone does not yet acquire devices or pixels. GPU format/adapter capabilities are queried; unimplemented codec support, utilization, temperature and power telemetry remain explicitly unknown.
+
+See [GPU ownership](WINDOWS_GPU.md) and [frame delivery](WINDOWS_CAPTURE.md) for the complete lifetime and timing contracts. Windows workspace verification passes 20 tests, including ten scheduling/clock tests and two native hardware tests. Build and integrated three-frame smoke pass. The old and new executables produce identical exit codes, stdout and stderr for `--help`, `--selftest`, an unknown option and `--windows-preview-smoke`.
 
 ## Observed Checks
 

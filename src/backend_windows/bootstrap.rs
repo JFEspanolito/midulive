@@ -1,8 +1,17 @@
-//! Phase-one Windows diagnostic host. The streaming engine is deliberately not connected yet.
+//! Windows diagnostic host exercising the frame foundations without a streaming engine.
+use crate::windows_engine::{
+    capture::FrameSlot,
+    gpu::{GpuStats, Renderer},
+    sys,
+};
 use gpui_kit::{prelude::*, *};
-use platform_windows::GpuPreview;
+use platform_windows::{GpuFrame, GpuPreview};
 use raw_window_handle::HasWindowHandle;
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 struct Preview {
     native: Option<GpuPreview>,
@@ -10,6 +19,10 @@ struct Preview {
     smoke: bool,
     failed: Rc<Cell<bool>>,
     presented: Rc<Cell<u32>>,
+    slot: FrameSlot<GpuFrame>,
+    generation: u64,
+    last_tick: Option<u64>,
+    dimensions: (u32, u32),
 }
 
 impl Render for Preview {
@@ -26,17 +39,33 @@ impl Render for Preview {
         } else {
             [0.08, 0.55, 0.35, 1.0]
         };
-        if let Err(error) = native.draw(
-            (16.0 * scale) as i32,
-            (76.0 * scale) as i32,
-            width,
-            height,
-            color,
-        ) {
+        let render = (|| -> anyhow::Result<bool> {
+            if width == 0 || height == 0 {
+                return Ok(false);
+            }
+            let (tick, _, _) = sys::video_ticks(Instant::now(), 60);
+            if self.last_tick != Some(tick) || self.dimensions != (width, height) {
+                if let Some(frame) = native.render_frame(width, height, color, sys::now_ns())? {
+                    self.slot.publish(frame);
+                    self.last_tick = Some(tick);
+                    self.dimensions = (width, height);
+                }
+            }
+            let Some((frame, generation)) = self.slot.wait_newer(self.generation, Duration::ZERO)
+            else {
+                return Ok(false);
+            };
+            if native.present_frame((16.0 * scale) as i32, (76.0 * scale) as i32, &frame)? {
+                self.generation = generation;
+                return Ok(true);
+            }
+            Ok(false)
+        })();
+        if let Err(error) = &render {
             self.failed.set(true);
             log::error!("GPU preview failed: {error}");
             cx.quit();
-        } else if width > 0 && height > 0 {
+        } else if matches!(render, Ok(true)) {
             self.frames += 1;
             self.presented.set(self.frames);
             if self.smoke && self.frames >= 3 {
@@ -45,9 +74,10 @@ impl Render for Preview {
                     self.frames
                 );
                 cx.quit();
-            } else {
-                window.request_animation_frame();
             }
+        }
+        if render.is_ok() && width > 0 && height > 0 && !(self.smoke && self.frames >= 3) {
+            window.request_animation_frame();
         }
         div()
             .size_full()
@@ -107,10 +137,15 @@ pub fn run() -> anyhow::Result<()> {
                         .and_then(|handle| GpuPreview::attach(handle).map_err(Into::into));
                     let native = match native {
                         Ok(native) => {
-                            log::info!(
-                                "Windows preview adapter: {}",
-                                native.adapter_name().unwrap_or_else(|_| "unknown".into())
-                            );
+                            let stats = native
+                                .adapter_info()
+                                .map(GpuStats::from_adapter)
+                                .unwrap_or_default();
+                            let name = match &stats.renderer {
+                                Renderer::D3d11 { adapter } => adapter.name.as_str(),
+                                _ => "unknown",
+                            };
+                            log::info!("Windows preview adapter: {name}");
                             Some(native)
                         }
                         Err(error) => {
@@ -126,6 +161,10 @@ pub fn run() -> anyhow::Result<()> {
                         smoke,
                         failed: view_failed,
                         presented,
+                        slot: FrameSlot::default(),
+                        generation: 0,
+                        last_tick: None,
+                        dimensions: (0, 0),
                     })
                 },
             );

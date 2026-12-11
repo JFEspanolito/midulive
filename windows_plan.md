@@ -2,17 +2,17 @@
 
 Branch: `addWindowsSupport`.
 Goal: add Windows support while preserving existing macOS behavior, features, and performance characteristics.
-Active implementation: Phase 1. Progress and verification evidence are recorded in `odd/tasks/windows-phase-1.md`.
+Active implementation: Phase 2, frame-foundation milestone (row 1). Progress is recorded in `odd/tasks/windows-phase-2-foundations.md`; Phase 1 evidence remains in `odd/tasks/windows-phase-1.md`.
 
 ## Current State
 
 - Application sources are organized under `src/common` and `src/backend_mac`.
 - The existing macOS native crate remains in `crates/platform`.
-- `src/backend_windows` contains 24 empty Rust files mirroring the Mac backend. They are not wired into the application.
-- The application selects the existing Mac engine on macOS and a minimal GPUI/native D3D11 preview on Windows. The Windows engine placeholders are not yet connected.
+- `src/backend_windows` contains the Windows bootstrap and the first frame-foundation modules (`sys`, `capture`, `gpu` and their facade); 20 planned engine/source files remain empty.
+- The application selects the existing Mac engine on macOS and the GPUI/native D3D11 preview on Windows. The preview now exercises the bounded native GPU pool and generic latest-frame slot; acquisition and streaming are not connected.
 - Cargo dependencies and linker actions are target-specific. Shared language and logging run on Windows; remaining Apple/Unix-dependent common modules stay Mac-gated pending their engine/feature milestones.
 - Native macOS compilation and runtime validation remain pending with a Mac tester.
-- Local Cargo verification previously stopped at dependency resolution: network access reported a certificate revocation-check error, and offline checks lacked `objc2-audio-toolbox`. Recheck this environment when implementation begins.
+- Phase 1 resolved the local dependency-download blocker with a command-scoped workaround. Subsequent Windows builds and tests use the locked offline cache; no global TLS/Cargo settings were changed.
 
 ## Implementation Rules
 
@@ -49,6 +49,8 @@ Implementation boundary: the current GPUI surface API is Apple-only. Phase 1 use
 - Any unresolved common-code coupling, platform requirement, or environmental blocker is recorded before advancing.
 
 ## Phase 2: Implement the Windows Backend
+
+Status: row 1 is implemented; Windows-functional checks and independent risk verification passed. Evidence is tracked in `odd/tasks/windows-phase-2-foundations.md`. Rows 2-9 remain pending. This is an incremental foundation delivery, not complete Windows streaming support.
 
 All paths in the table are relative to `src/backend_windows/`. The order describes dependency milestones, not a requirement to finish an entire file before connecting anything else.
 
