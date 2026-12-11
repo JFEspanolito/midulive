@@ -62,7 +62,9 @@ impl Drop for ChildWindow {
 
 mod frames;
 use frames::FramePool;
-pub use frames::{AdapterInfo, GpuFrame};
+pub use frames::{AdapterInfo, FramePoolStats, GpuFrame};
+mod metrics;
+pub use metrics::PerformanceSnapshot;
 
 struct Gpu {
     back_buffer: Option<ID3D11Texture2D>,
@@ -300,10 +302,39 @@ impl GpuPreview {
         )
     }
 
+    /// Optional read-only process and adapter measurements. Failures remain unknown.
+    pub fn performance_snapshot(&self) -> PerformanceSnapshot {
+        metrics::snapshot(&self.gpu.device)
+    }
+
+    /// Allocation and rendering counters for this preview's complete lifetime.
+    pub fn frame_pool_stats(&self) -> FramePoolStats {
+        self.gpu.pool.stats()
+    }
+
     /// Present only frames created by this preview. No foreign-device copy is submitted.
     pub fn present_frame(&mut self, x: i32, y: i32, frame: &GpuFrame) -> Result<bool> {
+        self.present_frame_in_rect(x, y, frame.width(), frame.height(), frame)
+    }
+
+    /// Fit the frame to a display rectangle while retaining its source-size GPU buffers.
+    /// DXGI scales the swap-chain output to the child window; no CPU pixels are involved.
+    pub fn present_frame_in_rect(
+        &mut self,
+        x: i32,
+        y: i32,
+        display_width: u32,
+        display_height: u32,
+        frame: &GpuFrame,
+    ) -> Result<bool> {
+        if display_width > 16384 || display_height > 16384 {
+            return Err(Error::from_hresult(E_INVALIDARG));
+        }
         if !Arc::ptr_eq(&self.gpu.identity, &frame.resource.device_identity) {
             return Err(Error::from_hresult(E_INVALIDARG));
+        }
+        if display_width == 0 || display_height == 0 {
+            return Ok(false);
         }
         // SAFETY: UI ownership guarantees live HWND access and dimensions fit i32.
         unsafe {
@@ -312,8 +343,8 @@ impl GpuPreview {
                 None,
                 x,
                 y,
-                frame.width() as i32,
-                frame.height() as i32,
+                display_width as i32,
+                display_height as i32,
                 SWP_NOACTIVATE | SWP_NOZORDER,
             )?;
         }
@@ -392,6 +423,65 @@ mod tests {
             preview.gpu.context.Unmap(&staging, 0);
             Ok(pixel)
         }
+    }
+
+    #[test]
+    fn snapshots_and_pool_counters_measure_real_work_without_growth() -> Result<()> {
+        let parent = test_parent()?;
+        let mut preview = test_preview(&parent)?;
+        assert_eq!(preview.frame_pool_stats().texture_allocations, 0);
+        let before = preview.performance_snapshot();
+        assert!(before.cpu_time_100ns.is_some());
+        assert!(before.working_set_bytes.is_some_and(|bytes| bytes > 0));
+        assert!(before.private_bytes.is_some_and(|bytes| bytes > 0));
+        for pts in 0..12 {
+            let frame = preview
+                .render_frame(32, 24, [0.25, 0.5, 0.75, 1.0], pts)?
+                .unwrap();
+            preview.present_frame_in_rect(0, 0, 16, 12, &frame)?;
+        }
+        // Viewport dimensions do not change the source layout required by CopyResource.
+        assert_eq!(preview.gpu.dimensions, (32, 24));
+        let warm = preview.frame_pool_stats();
+        assert_eq!(warm.texture_allocations, 3);
+        assert_eq!(warm.frames_rendered, 12);
+        assert_eq!(warm.pool_exhaustions, 0);
+        assert_eq!(
+            (
+                warm.current_capacity,
+                warm.current_width,
+                warm.current_height
+            ),
+            (3, 32, 24)
+        );
+        let retained = (0..3)
+            .map(|pts| {
+                preview
+                    .render_frame(32, 24, [0.0; 4], pts)
+                    .map(Option::unwrap)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        assert!(preview.render_frame(32, 24, [0.0; 4], 20)?.is_none());
+        assert!(preview.render_frame(0, 24, [0.0; 4], 20)?.is_none());
+        assert!(preview.render_frame(16385, 24, [0.0; 4], 20).is_err());
+        let exhausted = preview.frame_pool_stats();
+        assert_eq!(exhausted.texture_allocations, 3);
+        assert_eq!(exhausted.frames_rendered, 15);
+        assert_eq!(exhausted.pool_exhaustions, 1);
+        assert!(!preview.present_frame_in_rect(0, 0, 0, 12, &retained[0])?);
+        assert!(
+            preview
+                .present_frame_in_rect(0, 0, 16385, 12, &retained[0])
+                .is_err()
+        );
+        assert_eq!(preview.gpu.dimensions, (32, 24));
+        assert_eq!(preview.frame_pool_stats(), exhausted);
+        preview.render_frame(40, 30, [0.0; 4], 21)?;
+        assert_eq!(preview.frame_pool_stats().texture_allocations, 6);
+        assert_eq!(read_pixel(&preview, &retained[0])?, [0; 4]);
+        let after = preview.performance_snapshot();
+        assert!(after.cpu_time_100ns.unwrap() >= before.cpu_time_100ns.unwrap());
+        Ok(())
     }
 
     #[test]

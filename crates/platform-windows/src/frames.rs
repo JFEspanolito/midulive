@@ -51,13 +51,34 @@ impl GpuFrame {
     }
 }
 
+/// Lifetime counters for the preview owner, including retired pool allocations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FramePoolStats {
+    pub texture_allocations: u64,
+    pub frames_rendered: u64,
+    pub pool_exhaustions: u64,
+    pub current_capacity: usize,
+    pub current_width: u32,
+    pub current_height: u32,
+}
+
 #[derive(Default)]
 pub(super) struct FramePool {
     pub(super) resources: Vec<Arc<FrameResource>>,
     dimensions: (u32, u32),
+    stats: FramePoolStats,
 }
 
 impl FramePool {
+    pub(super) fn stats(&self) -> FramePoolStats {
+        FramePoolStats {
+            current_capacity: self.resources.len(),
+            current_width: self.dimensions.0,
+            current_height: self.dimensions.1,
+            ..self.stats
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render(
         &mut self,
@@ -93,6 +114,7 @@ impl FramePool {
                     device.CreateTexture2D(&descriptor, None, Some(&mut texture))?;
                 }
                 let texture = texture.ok_or_else(|| Error::from_hresult(E_FAIL))?;
+                self.stats.texture_allocations = self.stats.texture_allocations.saturating_add(1);
                 // SAFETY: this device created the render-target-compatible texture above.
                 unsafe {
                     device.CreateRenderTargetView(&texture, None, Some(&mut view))?;
@@ -113,6 +135,7 @@ impl FramePool {
             .iter()
             .find(|resource| Arc::strong_count(resource) == 1)
         else {
+            self.stats.pool_exhaustions = self.stats.pool_exhaustions.saturating_add(1);
             return Ok(None);
         };
         // SAFETY: the pool's sole Arc proves no external lease can read this texture.
@@ -121,6 +144,7 @@ impl FramePool {
         unsafe {
             context.ClearRenderTargetView(&resource.view, &color);
         }
+        self.stats.frames_rendered = self.stats.frames_rendered.saturating_add(1);
         Ok(Some(GpuFrame {
             resource: resource.clone(),
             pts_ns,
