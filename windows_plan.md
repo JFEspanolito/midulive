@@ -2,7 +2,7 @@
 
 Branch: `addWindowsSupport`.
 Goal: add Windows support while preserving existing macOS behavior, features, and performance characteristics.
-Active implementation: Phase 2, frame-foundation milestone (row 1). Progress is recorded in `odd/tasks/windows-phase-2-foundations.md`; Phase 1 evidence remains in `odd/tasks/windows-phase-1.md`.
+Active implementation: Phase 3 measurement of the current Windows preview, tracked in `odd/tasks/windows-phase-3-performance.md`. Phase 2 row 1 is implemented; rows 2-9 remain pending. Earlier evidence remains in the corresponding task documents.
 
 ## Current State
 
@@ -77,6 +77,8 @@ All paths in the table are relative to `src/backend_windows/`. The order describ
 Browser and segmentation feasibility should be investigated before their final implementation milestone to expose architectural constraints early. Specific library versions and APIs must be checked when each implementation begins.
 
 ## Phase 3: Preserve and Measure Performance
+
+Status: implemented and independently verified for the existing Windows GPU preview. Native snapshots, bounded benchmark accumulation, explicit scheduling context and real 720p/1080p samples are documented in `docs/WINDOWS_BENCHMARK.md` and `docs/benchmarks/README.md`. Verification evidence is tracked in `odd/tasks/windows-phase-3-performance.md`. GPU execution/utilization, A/V drift and full streaming workloads remain unavailable until their implementations exist; Phase 2 rows 2-9 are not marked complete.
 
 These criteria apply throughout implementation, not only after feature completion.
 

@@ -12,6 +12,7 @@ Use the MSVC Rust toolchain and Visual Studio C++ build tools:
 cargo build --locked
 cargo run --locked
 cargo run --locked -- --windows-preview-smoke
+cargo run --locked -- --windows-preview-benchmark --seconds 5 --size 1280x720
 cargo test --workspace --locked
 ```
 
@@ -62,6 +63,8 @@ Windows capture keys, bounded PTS scheduling, standby pacing and drift-free mono
 See [GPU ownership](WINDOWS_GPU.md) and [frame delivery](WINDOWS_CAPTURE.md) for the complete lifetime and timing contracts. Windows workspace verification passes 20 tests, including ten scheduling/clock tests and two native hardware tests. Build and integrated three-frame smoke pass. The old and new executables produce identical exit codes, stdout and stderr for `--help`, `--selftest`, an unknown option and `--windows-preview-smoke`.
 
 ## Observed Checks
+
+Phase 3 adds an explicit, bounded GPU-preview benchmark with warm-up and a JSON report. It measures presentation cadence, submit wall time, process CPU/RAM, optional process-local GPU memory and pool allocation/exhaustion deltas. Unknown GPU execution/utilization and A/V metrics remain unavailable. See [benchmark usage](WINDOWS_BENCHMARK.md), [native metric semantics](WINDOWS_METRICS.md), and [actual local samples](benchmarks/README.md). The controlled 720p/1080p development-profile samples reached approximately 60 FPS with zero new source-texture allocations during measurement. This does not complete Phase 2 capture/codec/streaming work.
 
 - Windows `cargo check --locked --offline` and `cargo build --locked --offline` passed.
 - Nine tests passed with `cargo test --workspace --locked --offline`: shared language semantics, target-specific linker actions, OAuth precedence, CLI help/rejection, and hardware frame resize/readback/child-window cleanup.

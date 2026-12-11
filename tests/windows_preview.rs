@@ -19,7 +19,32 @@ fn help_describes_the_preview_without_starting_a_gpu_window() {
     assert!(output.status.success());
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(stdout.contains("--windows-preview-smoke"));
+    assert!(stdout.contains("--windows-preview-benchmark"));
     assert!(stdout.contains("Capture, streaming and the Mac CLI commands are not implemented"));
+}
+
+#[test]
+fn malformed_benchmarks_fail_before_creating_a_window() {
+    for arguments in [
+        vec!["--windows-preview-benchmark", "--seconds", "0"],
+        vec!["--windows-preview-benchmark", "--seconds"],
+        vec!["--windows-preview-benchmark", "--size", "9000x9000"],
+        vec![
+            "--windows-preview-benchmark",
+            "--seconds",
+            "1",
+            "--seconds",
+            "2",
+        ],
+        vec!["--windows-preview-benchmark", "--unknown"],
+    ] {
+        let output = run(&arguments);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("Invalid benchmark arguments:"), "{stderr}");
+        assert!(!stderr.contains("Windows preview adapter:"));
+    }
 }
 
 #[test]
