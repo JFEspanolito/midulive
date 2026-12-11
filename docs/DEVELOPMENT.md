@@ -146,7 +146,7 @@ crates/platform/       safe wrappers over macOS frameworks: all `unsafe` FFI liv
 
 The app crate has no `unsafe` code: `src/main.rs` declares `#![forbid(unsafe_code)]`. Everything that needs it (C calls, Objective-C methods `objc2` doesn't cover yet, delegates, `CVPixelBuffer` memory) lives in `crates/platform`, with a `SAFETY` comment on every block (`cargo clippy -p midulive-platform -- -W clippy::undocumented_unsafe_blocks`).
 
-Backend selection uses the compilation target: `#[cfg(target_os = "macos")]` enables the modules in `src/backend_mac` and the existing application entry point for macOS builds. Modules in `src/common` still use macOS APIs, so they are enabled only for macOS as well. The application source rejects other targets with `Midulive currently supports only macOS; no backend is implemented for this target.` Windows support is not implemented yet. Cargo dependencies and the build script still require macOS and may fail before this diagnostic on other platforms.
+Backend selection uses the compilation target. macOS keeps the existing application and engine. Windows opens the hardware GPU infrastructure preview in `src/backend_windows/bootstrap.rs`; the streaming engine is not implemented there yet. Only the shared language and logging modules are enabled on both platforms. Native dependencies and linker actions are target-specific. See [Windows infrastructure](WINDOWS.md) for build commands, ownership, limitations and observed checks.
 
 ## Translations
 

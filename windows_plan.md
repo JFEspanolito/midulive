@@ -2,15 +2,15 @@
 
 Branch: `addWindowsSupport`.
 Goal: add Windows support while preserving existing macOS behavior, features, and performance characteristics.
-Next implementation step: Phase 1. This document records the plan; it does not mark implementation work as complete.
+Active implementation: Phase 1. Progress and verification evidence are recorded in `odd/tasks/windows-phase-1.md`.
 
 ## Current State
 
 - Application sources are organized under `src/common` and `src/backend_mac`.
 - The existing macOS native crate remains in `crates/platform`.
 - `src/backend_windows` contains 24 empty Rust files mirroring the Mac backend. They are not wired into the application.
-- The application currently selects its existing modules only for `target_os = "macos"`. Other targets are explicitly unsupported at the source level.
-- Cargo dependencies, `build.rs`, and parts of `common` still depend on Apple or Unix facilities.
+- The application selects the existing Mac engine on macOS and a minimal GPUI/native D3D11 preview on Windows. The Windows engine placeholders are not yet connected.
+- Cargo dependencies and linker actions are target-specific. Shared language and logging run on Windows; remaining Apple/Unix-dependent common modules stay Mac-gated pending their engine/feature milestones.
 - Native macOS compilation and runtime validation remain pending with a Mac tester.
 - Local Cargo verification previously stopped at dependency resolution: network access reported a certificate revocation-check error, and offline checks lacked `objc2-audio-toolbox`. Recheck this environment when implementation begins.
 
@@ -27,7 +27,7 @@ Next implementation step: Phase 1. This document records the plan; it does not m
 
 ## Phase 1: Prepare the Infrastructure
 
-Status: not started.
+Status: implemented for the Windows infrastructure preview, with independent Windows verification passed. Manual visual inspection and native Mac validation remain pending. See `docs/WINDOWS.md` and `odd/tasks/windows-phase-1.md` for observed results and remaining boundaries.
 
 1. Define the supported Windows versions and architectures before finalizing API requirements. Detect GPU and codec capabilities rather than assuming their availability.
 2. Separate native dependencies by compilation target in Cargo while preserving the Mac dependency graph.
@@ -37,6 +37,8 @@ Status: not started.
 6. Verify the resolved GPUI stack with a genuine Windows window and GPU-backed frame preview. Existing Windows bindings in the vendored dependency do not establish that this application's preview path works.
 7. Prove resource interoperability before committing to the full capture and encoder design. Investigate Windows Graphics Capture, Direct3D 11, and Media Foundation as the initial native video path.
 8. Add target-specific startup/module wiring incrementally. Do not make incomplete Windows modules appear to provide working features.
+
+Implementation boundary: the current GPUI surface API is Apple-only. Phase 1 uses a hardware D3D11 child HWND hosted by GPUI, with GPU texture-to-swap-chain presentation. This does not yet establish GPUI scene texture import or capture/encoder resource interoperability. Common modules that require the unfinished engine stay Mac-gated; their remaining native work is listed in `docs/WINDOWS.md`.
 
 ### Phase 1 Acceptance
 

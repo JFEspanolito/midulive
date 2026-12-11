@@ -13,6 +13,7 @@
 //! explica por qué es correcto. La aplicación (`midulive`) declara
 //! `#![forbid(unsafe_code)]` y sólo usa estas APIs.
 
+#![cfg(target_os = "macos")]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod aac;

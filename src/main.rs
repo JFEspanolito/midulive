@@ -5,7 +5,7 @@
 //! los frameworks del sistema) vive en `crates/platform`, tras APIs seguras.
 #![forbid(unsafe_code)]
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 #[path = "common/i18n.rs"]
 #[macro_use]
 mod i18n;
@@ -15,7 +15,7 @@ mod config;
 #[cfg(target_os = "macos")]
 #[path = "backend_mac/engine/mod.rs"]
 mod engine;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 #[path = "common/logging.rs"]
 mod logging;
 #[cfg(target_os = "macos")]
@@ -37,9 +37,25 @@ mod youtube;
 #[path = "common/ui/mod.rs"]
 mod ui;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+#[path = "backend_windows/bootstrap.rs"]
+mod windows_bootstrap;
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn main() {
-    compile_error!("Midulive currently supports only macOS; no backend is implemented for this target.");
+    compile_error!("Midulive has no backend for this target.");
+}
+
+#[cfg(target_os = "windows")]
+fn main() {
+    logging::init();
+    i18n::apply(i18n::Language::System);
+    if let Err(error) = windows_bootstrap::run() {
+        log::error!("Windows startup failed: {error:#}");
+        logging::flush();
+        std::process::exit(1);
+    }
+    logging::flush();
 }
 
 #[cfg(target_os = "macos")]

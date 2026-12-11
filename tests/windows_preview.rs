@@ -1,0 +1,36 @@
+#![cfg(target_os = "windows")]
+
+use std::process::{Command, Output};
+
+fn run(arguments: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_midulive"))
+        .args(arguments)
+        .env(
+            "MIDULIVE_LOG_DIR",
+            std::env::temp_dir().join(format!("midulive-cli-tests-{}", std::process::id())),
+        )
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn help_describes_the_preview_without_starting_a_gpu_window() {
+    let output = run(&["--help"]);
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("--windows-preview-smoke"));
+    assert!(stdout.contains("Capture, streaming and the Mac CLI commands are not implemented"));
+}
+
+#[test]
+fn unfinished_commands_fail_instead_of_being_silently_ignored() {
+    for arguments in [["--selftest"], ["--import-obs"], ["--unknown-option"]] {
+        let output = run(&arguments);
+        assert!(!output.status.success());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            stderr.contains("Use --help for supported arguments."),
+            "{stderr}"
+        );
+    }
+}
