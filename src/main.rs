@@ -38,6 +38,9 @@ mod youtube;
 mod ui;
 
 #[cfg(target_os = "windows")]
+#[path = "backend_windows/engine/mod.rs"]
+mod windows_engine;
+#[cfg(target_os = "windows")]
 #[path = "backend_windows/bootstrap.rs"]
 mod windows_bootstrap;
 
