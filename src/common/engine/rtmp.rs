@@ -663,6 +663,10 @@ impl RtmpClient {
                 if let Some(cmd) = self.handle_control(&msg)? {
                     let matched = matches(&cmd)?;
                     if is_legacy_call_error(&cmd) {
+                        // Windows must not persist untrusted server text that can echo a stream key.
+                        #[cfg(target_os = "windows")]
+                        log::warn!("RTMP: legacy releaseStream/FCPublish call rejected; continuing");
+                        #[cfg(not(target_os = "windows"))]
                         log::warn!("RTMP: error en releaseStream/FCPublish ignorado ({})", describe_status(&cmd));
                         continue;
                     }
@@ -827,6 +831,139 @@ fn check_fatal_status(cmd: &[Amf]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn localhost_publish_handshake_and_media_match_original_packets() {
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            socket
+                .set_write_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut c0c1 = [0; 1537];
+            socket.read_exact(&mut c0c1).unwrap();
+            assert_eq!(c0c1[0], 3);
+            let mut response = vec![0; 3073];
+            response[0] = 3;
+            response[1537..].copy_from_slice(&c0c1[1..]);
+            socket.write_all(&response).unwrap();
+            let mut c2 = [0; 1536];
+            socket.read_exact(&mut c2).unwrap();
+            assert_eq!(&c2[..], &response[1..1537]);
+
+            let mut reader = ChunkReader::default();
+            let mut received = Vec::new();
+            let mut commands = Vec::new();
+            let mut buffer = [0; 8192];
+            loop {
+                let count = socket.read(&mut buffer).unwrap();
+                if count == 0 {
+                    break;
+                }
+                for message in reader.feed(&buffer[..count]).unwrap() {
+                    if message.type_id == 20 {
+                        let values = amf_decode_all(&message.payload);
+                        let command = values[0].as_str().unwrap().to_owned();
+                        let reply = match command.as_str() {
+                            "connect" => {
+                                assert_eq!(
+                                    values[2].get("app").and_then(Amf::as_str),
+                                    Some("live")
+                                );
+                                Some(vec![
+                                    Amf::str("_result"),
+                                    Amf::Number(CONNECT_TXN),
+                                    Amf::Null,
+                                    Amf::Object(vec![(
+                                        "code".into(),
+                                        Amf::str("NetConnection.Connect.Success"),
+                                    )]),
+                                ])
+                            }
+                            "createStream" => Some(vec![
+                                Amf::str("_result"),
+                                Amf::Number(CREATE_STREAM_TXN),
+                                Amf::Null,
+                                Amf::Number(1.0),
+                            ]),
+                            "publish" => {
+                                assert_eq!(values[3].as_str(), Some("local-test-key"));
+                                assert_eq!(values[4].as_str(), Some("live"));
+                                Some(vec![
+                                    Amf::str("onStatus"),
+                                    Amf::Number(0.0),
+                                    Amf::Null,
+                                    Amf::Object(vec![(
+                                        "code".into(),
+                                        Amf::str("NetStream.Publish.Start"),
+                                    )]),
+                                ])
+                            }
+                            _ => None,
+                        };
+                        commands.push(command);
+                        if let Some(reply) = reply {
+                            let mut body = Vec::new();
+                            for value in reply {
+                                value.encode(&mut body);
+                            }
+                            let mut wire = Vec::new();
+                            write_chunks(&mut wire, 3, 20, message.stream_id, 0, &body, 128);
+                            socket.write_all(&wire).unwrap();
+                        }
+                    } else if matches!(message.type_id, 8 | 9 | 18) {
+                        received.push(message);
+                    }
+                }
+            }
+            (commands, received)
+        });
+
+        let mut client =
+            RtmpClient::connect(&format!("rtmp://{address}/live"), "local-test-key", false)
+                .unwrap();
+        let packets = [
+            super::super::flv::audio_sequence_header(),
+            super::super::flv::video_sequence_header_track(
+                &[1, 66, 0, 30, 255, 225, 0, 1, 0x67, 1, 0, 1, 0x68],
+                false,
+                0,
+            ),
+            super::super::flv::audio_frame(&[1, 2, 3], 23),
+            super::super::flv::video_frame(&[0, 0, 0, 1, 0x65], true, 33, 0, false),
+        ];
+        for packet in &packets {
+            client.queue_media(packet);
+        }
+        assert!(client.flush_pending().unwrap() > 0);
+        client.close();
+        let (commands, received) = server.join().unwrap();
+        assert_eq!(
+            commands,
+            [
+                "connect",
+                "releaseStream",
+                "FCPublish",
+                "createStream",
+                "publish",
+                "FCUnpublish",
+                "deleteStream"
+            ]
+        );
+        assert_eq!(received.len(), packets.len());
+        for (received, expected) in received.iter().zip(&packets) {
+            assert_eq!(received.type_id, expected.kind.tag_type());
+            assert_eq!(received.timestamp, expected.ts_ms);
+            assert_eq!(received.payload, expected.data);
+            assert_eq!(received.stream_id, 1);
+        }
+    }
 
     fn loopback_client() -> (RtmpClient, TcpStream) {
         use std::net::TcpListener;

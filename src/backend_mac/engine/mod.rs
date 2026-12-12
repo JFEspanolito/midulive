@@ -5,11 +5,13 @@ pub mod compositor;
 pub mod core;
 pub mod devices;
 pub mod enhanced;
+#[path = "../../common/engine/flv.rs"]
 pub mod flv;
 pub mod gpu;
 pub mod media;
 pub mod output;
 pub mod recorder;
+#[path = "../../common/engine/rtmp.rs"]
 pub mod rtmp;
 pub mod segment;
 pub mod sys;
