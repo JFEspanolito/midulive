@@ -94,6 +94,8 @@ These criteria apply throughout implementation, not only after feature completio
 
 ## Phase 4: Acceptance and Delivery
 
+Status: executed for the available Windows preview, with 28 tests, development build, GPU smoke and 720p/1080p benchmark probes passing. Full acceptance is **blocked** by unfinished Phase 2 rows 2-9 (20 empty Windows files). Native Mac, visual and release/package proof remain pending or unavailable. See `docs/WINDOWS_ACCEPTANCE.md` and `docs/acceptance/windows-phase4-evidence.json`. This phase is not marked fully complete.
+
 Prove milestones in this order:
 
 1. Platform-independent logic checks and target-specific build configuration.

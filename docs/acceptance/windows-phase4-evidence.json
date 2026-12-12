@@ -1,0 +1,235 @@
+{
+  "baseline": "0d85866cb93189ec4ab67e6e52cf8c1e633cdad0",
+  "workspace_tests": {
+    "command": "cargo test --workspace --locked --offline",
+    "exit": 0,
+    "passed_count": 28
+  },
+  "build": {
+    "command": "cargo build --locked --offline",
+    "exit": 0,
+    "profile": "dev"
+  },
+  "probes": [
+    {
+      "name": "help",
+      "arguments": [
+        "--help"
+      ],
+      "expected_exit": 0,
+      "actual_exit": 0,
+      "passed": true,
+      "stderr": ""
+    },
+    {
+      "name": "smoke",
+      "arguments": [
+        "--windows-preview-smoke"
+      ],
+      "expected_exit": 0,
+      "actual_exit": 0,
+      "passed": true,
+      "stderr": "[INFO] Windows preview adapter: NVIDIA GeForce GTX 1080\n[INFO] Windows GPU preview smoke passed: 3 frames presented\n"
+    },
+    {
+      "name": "unsupported_selftest",
+      "arguments": [
+        "--selftest"
+      ],
+      "expected_exit": 1,
+      "actual_exit": 1,
+      "passed": true,
+      "stderr": "[ERROR] Windows startup failed: Windows currently provides the GPU preview only. Use --help for supported arguments.\n"
+    },
+    {
+      "name": "invalid_benchmark",
+      "arguments": [
+        "--windows-preview-benchmark",
+        "--seconds",
+        "0"
+      ],
+      "expected_exit": 1,
+      "actual_exit": 1,
+      "passed": true,
+      "stderr": "[ERROR] Windows startup failed: Invalid benchmark arguments: --seconds must be between 1 and 60\n"
+    },
+    {
+      "name": "benchmark_720p",
+      "arguments": [
+        "--windows-preview-benchmark",
+        "--seconds",
+        "1",
+        "--size",
+        "1280x720"
+      ],
+      "expected_exit": 0,
+      "actual_exit": 0,
+      "passed": true,
+      "stderr": "[INFO] Windows preview adapter: NVIDIA GeForce GTX 1080\n",
+      "report": {
+        "workload": "GPU_test_frames",
+        "adapter": "NVIDIA GeForce GTX 1080",
+        "inactive_frame_limit_disabled": true,
+        "initial_environment": {
+          "gpui_window_active": true,
+          "gpui_power_mode": "HighPower",
+          "gpui_thermal_state": "Nominal"
+        },
+        "final_environment": {
+          "gpui_window_active": true,
+          "gpui_power_mode": "HighPower",
+          "gpui_thermal_state": "Nominal"
+        },
+        "width": 1280,
+        "height": 720,
+        "fps": 60,
+        "target_duration_seconds": 1,
+        "warmup_seconds": 1,
+        "duration_seconds": 1.0006715,
+        "frames_generated": 61,
+        "frames_presented": 61,
+        "presented_fps": 60.959065987189604,
+        "frame_interval_ms": {
+          "samples": 60,
+          "p50": 16.6637,
+          "p95": 17.385,
+          "p99": 18.3572
+        },
+        "submit_wall_ms": {
+          "samples": 61,
+          "p50": 0.1194,
+          "p95": 0.3195,
+          "p99": 0.4205
+        },
+        "gpu_work_ms": null,
+        "skipped_ticks": 0,
+        "pool_capacity": 3,
+        "pool_exhaustions": 0,
+        "texture_allocations_during_measurement": 0,
+        "native_frames_rendered": 61,
+        "cpu_percent_one_core": 4.684354455982808,
+        "initial_resources": {
+          "cpu_time_100ns": 5468750,
+          "working_set_bytes": 57864192,
+          "private_bytes": 117215232,
+          "gpu_local_usage_bytes": 46809088
+        },
+        "final_resources": {
+          "cpu_time_100ns": 5937500,
+          "working_set_bytes": 57905152,
+          "private_bytes": 117219328,
+          "gpu_local_usage_bytes": 46809088
+        },
+        "gpu_utilization_percent": null,
+        "av_drift_ms": null,
+        "dropped_interval_samples": 0,
+        "dropped_submit_samples": 0,
+        "dropped_gpu_samples": 0,
+        "clock_regressions": 0,
+        "counter_regressions": 0
+      }
+    },
+    {
+      "name": "benchmark_1080p",
+      "arguments": [
+        "--windows-preview-benchmark",
+        "--seconds",
+        "1",
+        "--size",
+        "1920x1080"
+      ],
+      "expected_exit": 0,
+      "actual_exit": 0,
+      "passed": true,
+      "stderr": "[INFO] Windows preview adapter: NVIDIA GeForce GTX 1080\n",
+      "report": {
+        "workload": "GPU_test_frames",
+        "adapter": "NVIDIA GeForce GTX 1080",
+        "inactive_frame_limit_disabled": true,
+        "initial_environment": {
+          "gpui_window_active": true,
+          "gpui_power_mode": "HighPower",
+          "gpui_thermal_state": "Nominal"
+        },
+        "final_environment": {
+          "gpui_window_active": true,
+          "gpui_power_mode": "HighPower",
+          "gpui_thermal_state": "Nominal"
+        },
+        "width": 1920,
+        "height": 1080,
+        "fps": 60,
+        "target_duration_seconds": 1,
+        "warmup_seconds": 1,
+        "duration_seconds": 1.0004377,
+        "frames_generated": 61,
+        "frames_presented": 61,
+        "presented_fps": 60.973311981345766,
+        "frame_interval_ms": {
+          "samples": 60,
+          "p50": 16.655199999999997,
+          "p95": 17.256500000000003,
+          "p99": 17.5777
+        },
+        "submit_wall_ms": {
+          "samples": 61,
+          "p50": 0.12530000000000002,
+          "p95": 0.24760000000000001,
+          "p99": 0.4783
+        },
+        "gpu_work_ms": null,
+        "skipped_ticks": 0,
+        "pool_capacity": 3,
+        "pool_exhaustions": 0,
+        "texture_allocations_during_measurement": 0,
+        "native_frames_rendered": 61,
+        "cpu_percent_one_core": 9.370898357788796,
+        "initial_resources": {
+          "cpu_time_100ns": 5937500,
+          "working_set_bytes": 57798656,
+          "private_bytes": 134569984,
+          "gpu_local_usage_bytes": 66469888
+        },
+        "final_resources": {
+          "cpu_time_100ns": 6875000,
+          "working_set_bytes": 57835520,
+          "private_bytes": 134569984,
+          "gpu_local_usage_bytes": 66469888
+        },
+        "gpu_utilization_percent": null,
+        "av_drift_ms": null,
+        "dropped_interval_samples": 0,
+        "dropped_submit_samples": 0,
+        "dropped_gpu_samples": 0,
+        "clock_regressions": 0,
+        "counter_regressions": 0
+      }
+    }
+  ],
+  "empty_windows_files": [
+    "src/backend_windows/engine/audio.rs",
+    "src/backend_windows/engine/browser.rs",
+    "src/backend_windows/engine/compositor.rs",
+    "src/backend_windows/engine/compositor/chat_feed.rs",
+    "src/backend_windows/engine/compositor/twitch_alerts.rs",
+    "src/backend_windows/engine/core.rs",
+    "src/backend_windows/engine/core/enhanced_session.rs",
+    "src/backend_windows/engine/devices.rs",
+    "src/backend_windows/engine/enhanced.rs",
+    "src/backend_windows/engine/flv.rs",
+    "src/backend_windows/engine/media.rs",
+    "src/backend_windows/engine/output.rs",
+    "src/backend_windows/engine/recorder.rs",
+    "src/backend_windows/engine/recorder/index.rs",
+    "src/backend_windows/engine/rtmp.rs",
+    "src/backend_windows/engine/segment.rs",
+    "src/backend_windows/engine/video_encoder.rs",
+    "src/backend_windows/engine/voice.rs",
+    "src/backend_windows/selftest.rs",
+    "src/backend_windows/update.rs"
+  ],
+  "visual_inspection": "unavailable: computer-use native pipe is missing",
+  "native_macos": "not run: this host is Windows",
+  "release_profile": "not run",
+  "full_pipeline_acceptance": "blocked: Phase 2 rows 2-9 are not implemented"
+}
