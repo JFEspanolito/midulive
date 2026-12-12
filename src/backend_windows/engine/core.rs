@@ -1,0 +1,487 @@
+//! A single-owner capture/codec session. Native COM objects never cross threads.
+use super::{
+    audio::{AacEncoder, WasapiCapture},
+    devices::DesktopCapture,
+    video_encoder::{EncodedVideo, VideoEncoder},
+};
+use super::{flv, output::Output};
+use anyhow::{Context, Result, ensure};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    Desktop,
+    Test,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioSource {
+    System,
+    Microphone,
+    Silence,
+}
+
+#[derive(Clone)]
+pub struct SessionOptions {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub source: Source,
+    pub audio: AudioSource,
+    pub server: Option<String>,
+    // Intentionally no Debug implementation: credentials must never appear in diagnostics.
+    pub key: String,
+    pub recording: Option<PathBuf>,
+    pub seconds: Option<u32>,
+}
+impl Default for SessionOptions {
+    fn default() -> Self {
+        Self {
+            width: 1280,
+            height: 720,
+            fps: 30,
+            source: Source::Desktop,
+            audio: AudioSource::System,
+            server: None,
+            key: String::new(),
+            recording: None,
+            seconds: None,
+        }
+    }
+}
+impl SessionOptions {
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.width >= 320
+                && self.width <= 1920
+                && self.height >= 180
+                && self.height <= 1080
+                && self.width % 2 == 0
+                && self.height % 2 == 0,
+            "Size must be even and within 320x180 through 1920x1080"
+        );
+        ensure!(matches!(self.fps, 15 | 30 | 60), "FPS must be 15, 30 or 60");
+        ensure!(
+            self.seconds.is_none_or(|n| (1..=86400).contains(&n)),
+            "Duration must be 1-86400 seconds"
+        );
+        ensure!(
+            self.server.is_some() || self.recording.is_some(),
+            "Choose an RTMP destination or an FLV recording path"
+        );
+        if let Some(server) = &self.server {
+            ensure!(
+                !self.key.trim().is_empty(),
+                "A stream key is required for RTMP"
+            );
+            // The key belongs in its separate field, never embedded into a URL or diagnostic.
+            ensure!(
+                !server.contains(['?', '#', '@']),
+                "RTMP server must not contain credentials, query or fragment"
+            );
+            super::rtmp::parse_url(server)
+                .map_err(|_| anyhow::anyhow!("Invalid RTMP server URL"))?;
+        }
+        if let Some(path) = &self.recording {
+            ensure!(
+                path.extension()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("flv")),
+                "Recording filename must end in .flv"
+            );
+            ensure!(
+                !path.exists(),
+                "Recording already exists; choose a new filename"
+            );
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub struct SessionStatus {
+    pub running: bool,
+    pub video_frames: u64,
+    pub audio_packets: u64,
+    pub elapsed_ms: u64,
+    pub error: Option<String>,
+}
+pub struct Session {
+    stop: Arc<AtomicBool>,
+    status: Arc<Mutex<SessionStatus>>,
+    worker: Option<JoinHandle<()>>,
+}
+impl Session {
+    pub fn start(mut options: SessionOptions) -> Result<Self> {
+        // Match the shared RTMP transport's wire normalization before validation or redaction.
+        options.key = options.key.trim().to_owned();
+        options.validate()?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let status = Arc::new(Mutex::new(SessionStatus {
+            running: true,
+            ..Default::default()
+        }));
+        let worker_stop = stop.clone();
+        let worker_status = status.clone();
+        let worker = thread::Builder::new()
+            .name("windows-live".into())
+            .spawn(move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    run_session(&options, &worker_stop, &worker_status)
+                }));
+                let error = match result {
+                    Ok(Ok(())) => None,
+                    Ok(Err(error)) => Some(format!("{error:#}")),
+                    Err(_) => Some("Native media session panicked".into()),
+                };
+                let mut state = worker_status.lock().unwrap_or_else(|p| p.into_inner());
+                state.running = false;
+                // MFT/server errors can quote rejected inputs; redact secrets before publishing a status.
+                state.error = error.map(|text| {
+                    if options.key.is_empty() {
+                        text
+                    } else {
+                        text.replace(&options.key, "[redacted]")
+                    }
+                });
+            })?;
+        Ok(Self {
+            stop,
+            status,
+            worker: Some(worker),
+        })
+    }
+    pub fn status(&self) -> SessionStatus {
+        self.status
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+    pub fn request_stop(&self) {
+        self.stop.store(true, Ordering::Release);
+    }
+    pub fn join(&mut self) {
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.request_stop();
+        self.join();
+    }
+}
+
+fn run_session(
+    options: &SessionOptions,
+    stop: &AtomicBool,
+    status: &Mutex<SessionStatus>,
+) -> Result<()> {
+    let mut capture = if options.source == Source::Desktop {
+        Some(DesktopCapture::new().context("Desktop capture unavailable")?)
+    } else {
+        None
+    };
+    let mut encoder = VideoEncoder::new(options.width, options.height, options.fps, 4_000_000)
+        .context("H.264 encoder unavailable")?;
+    let mut aac = AacEncoder::new(128_000).context("AAC encoder unavailable")?;
+    let mut audio = match options.audio {
+        AudioSource::Silence => None,
+        AudioSource::System => Some(WasapiCapture::new(true).context("System audio unavailable")?),
+        AudioSource::Microphone => {
+            Some(WasapiCapture::new(false).context("Microphone unavailable")?)
+        }
+    };
+    let mut output = Output::open(
+        options.recording.as_deref(),
+        options.server.as_deref(),
+        &options.key,
+    )?;
+    output.write(&flv::metadata_packet(&flv::StreamInfo {
+        width: options.width,
+        height: options.height,
+        fps: options.fps,
+        video_kbps: 4000,
+        audio_kbps: 128,
+        hevc: false,
+    }))?;
+    output.write(&flv::audio_sequence_header())?;
+    let audio_origin_ns = platform_windows::audio_clock_ns()?;
+    let origin = Instant::now();
+    let mut next_tick = 0u64;
+    let mut samples = 0u64;
+    let mut video_header = false;
+    let mut latest_desktop = None;
+    let mut test_frame = vec![0u8; options.width as usize * options.height as usize * 4];
+
+    let result = (|| -> Result<()> {
+        while !stop.load(Ordering::Acquire)
+            && !options
+                .seconds
+                .is_some_and(|s| origin.elapsed() >= Duration::from_secs(s.into()))
+        {
+            let elapsed = origin.elapsed();
+            let tick = (elapsed.as_nanos() * options.fps as u128 / 1_000_000_000) as u64;
+            if tick >= next_tick {
+                next_tick = tick + 1; // Skip missed ticks rather than accumulating latency or duplicating catch-up work.
+                let pts_ns = elapsed.as_nanos() as u64;
+                let encoded = if let Some(capture) = &mut capture {
+                    if let Some(frame) = capture.capture()? {
+                        latest_desktop = Some(frame);
+                    }
+                    // Desktop duplication emits only changes. Repeat the last owned image
+                    // on the output clock so static desktops still produce a continuous stream.
+                    latest_desktop
+                        .as_ref()
+                        .map(|frame| encoder.encode_frame(frame, pts_ns))
+                        .transpose()?
+                        .unwrap_or_default()
+                } else {
+                    // Moving bars make frozen/incorrect timestamps visible in decoded test media.
+                    for (i, pixel) in test_frame.chunks_exact_mut(4).enumerate() {
+                        let x = (i % options.width as usize) as u64;
+                        pixel.copy_from_slice(&[
+                            (x.wrapping_add(tick * 4) % 256) as u8,
+                            (tick * 3 % 256) as u8,
+                            180,
+                            255,
+                        ]);
+                    }
+                    encoder.encode_bgra(&test_frame, options.width as usize * 4, pts_ns)?
+                };
+                write_video(&mut output, &encoder, encoded, &mut video_header, status)?;
+            }
+            if let Some(audio) = &mut audio {
+                for packet in audio.poll_timed()? {
+                    ensure!(
+                        !packet.timestamp_error,
+                        "Audio device returned an invalid timestamp; restart capture"
+                    );
+                    ensure!(
+                        packet.qpc_ns
+                            <= platform_windows::audio_clock_ns()?.saturating_add(100_000_000),
+                        "Audio timestamp is ahead of the session clock"
+                    );
+                    let (gap, skip) = audio_alignment(
+                        audio_origin_ns,
+                        packet.qpc_ns,
+                        packet.samples.len() / 2,
+                        samples,
+                    );
+                    fill_silence(
+                        samples.saturating_add(gap),
+                        &mut samples,
+                        &mut aac,
+                        &mut output,
+                        status,
+                    )?;
+                    write_pcm(
+                        &packet.samples[skip * 2..],
+                        &mut samples,
+                        &mut aac,
+                        &mut output,
+                        status,
+                    )?;
+                }
+            }
+            // Inactive loopback endpoints may emit no packets. Keep a short grace window
+            // for late packets; QPC placement trims overlaps when capture resumes.
+            let target = (origin.elapsed().as_nanos() * 48000 / 1_000_000_000) as u64;
+            let target = if options.audio == AudioSource::Silence {
+                target
+            } else {
+                target.saturating_sub(2400)
+            };
+            fill_silence(target, &mut samples, &mut aac, &mut output, status)?;
+            status.lock().unwrap_or_else(|p| p.into_inner()).elapsed_ms =
+                elapsed.as_millis() as u64;
+            thread::sleep(Duration::from_millis(2));
+        }
+        let target = (origin.elapsed().as_nanos() * 48000 / 1_000_000_000) as u64;
+        fill_silence(target, &mut samples, &mut aac, &mut output, status)?;
+        let tail = encoder.finish()?;
+        write_video(&mut output, &encoder, tail, &mut video_header, status)?;
+        for packet in aac.finish()? {
+            output.write(&flv::audio_frame_track(
+                &packet.data,
+                (packet.pts_ns / 1_000_000) as u32,
+                0,
+            ))?;
+            status
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .audio_packets += 1;
+        }
+        let state = status.lock().unwrap_or_else(|p| p.into_inner());
+        ensure!(state.video_frames > 0, "No captured video was encoded");
+        ensure!(state.audio_packets > 0, "No audio was encoded");
+        Ok(())
+    })();
+    // Preserve and flush the local recording even after acquisition/encoding/network failure.
+    let finish = output.finish();
+    result.and(finish)
+}
+/// Return silence to insert and overlapping input frames to trim on the session clock.
+fn audio_alignment(origin_ns: u64, packet_ns: u64, frames: usize, emitted: u64) -> (u64, usize) {
+    let start = (i128::from(packet_ns) - i128::from(origin_ns)) * 48000 / 1_000_000_000;
+    let emitted = i128::from(emitted);
+    let gap = (start - emitted).max(0) as u64;
+    let skip = (emitted - start).max(0).min(frames as i128) as usize;
+    (gap, skip)
+}
+fn write_pcm(
+    pcm: &[f32],
+    samples: &mut u64,
+    aac: &mut AacEncoder,
+    output: &mut Output,
+    status: &Mutex<SessionStatus>,
+) -> Result<()> {
+    if pcm.is_empty() {
+        return Ok(());
+    }
+    let pts = *samples * 1_000_000_000 / 48000;
+    for packet in aac.encode(pcm, pts)? {
+        output.write(&flv::audio_frame_track(
+            &packet.data,
+            (packet.pts_ns / 1_000_000) as u32,
+            0,
+        ))?;
+        status
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .audio_packets += 1;
+    }
+    *samples += pcm.len() as u64 / 2;
+    Ok(())
+}
+fn fill_silence(
+    target: u64,
+    samples: &mut u64,
+    aac: &mut AacEncoder,
+    output: &mut Output,
+    status: &Mutex<SessionStatus>,
+) -> Result<()> {
+    let silence = [0f32; 4800 * 2];
+    while *samples < target {
+        let count = (target - *samples).min(4800) as usize;
+        write_pcm(&silence[..count * 2], samples, aac, output, status)?;
+    }
+    Ok(())
+}
+
+fn write_video(
+    output: &mut Output,
+    encoder: &VideoEncoder,
+    frames: Vec<EncodedVideo>,
+    header: &mut bool,
+    status: &Mutex<SessionStatus>,
+) -> Result<()> {
+    if !frames.is_empty() && !*header {
+        let config = encoder
+            .sequence_header()
+            .context("H.264 encoder emitted video without codec configuration")?;
+        output.write(&flv::video_sequence_header_track(&config, false, 0))?;
+        *header = true;
+    }
+    for frame in frames {
+        let packet = flv::video_frame_track(
+            frame.data.len(),
+            frame.keyframe,
+            (frame.pts_ns / 1_000_000) as u32,
+            0,
+            false,
+            0,
+            |dst| {
+                dst.extend_from_slice(&frame.data);
+                true
+            },
+        )
+        .context("Encoded frame exceeds FLV payload limit")?;
+        output.write(&packet)?;
+        status
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .video_frames += 1;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn stop_joins_the_owner_and_flushes_native_codec_output() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("stopped.flv");
+        let options = SessionOptions {
+            width: 320,
+            height: 180,
+            source: Source::Test,
+            audio: AudioSource::Silence,
+            recording: Some(path.clone()),
+            seconds: Some(10),
+            ..Default::default()
+        };
+        let mut session = Session::start(options).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while session.status().video_frames < 3
+            && session.status().running
+            && Instant::now() < deadline
+        {
+            thread::sleep(Duration::from_millis(10));
+        }
+        session.request_stop();
+        session.join();
+        let state = session.status();
+        assert!(!state.running);
+        assert!(state.error.is_none(), "{:?}", state.error);
+        assert!(state.video_frames >= 3);
+        assert!(state.audio_packets > 0);
+        assert!(state.elapsed_ms < 5000);
+        assert!(std::fs::metadata(path).unwrap().len() > 100);
+    }
+    #[test]
+    fn timed_audio_fills_gaps_and_trims_data_already_replaced_by_silence() {
+        assert_eq!(
+            audio_alignment(1_000_000_000, 1_010_000_000, 480, 0),
+            (480, 0)
+        );
+        assert_eq!(
+            audio_alignment(1_000_000_000, 1_010_000_000, 480, 720),
+            (0, 240)
+        );
+        assert_eq!(
+            audio_alignment(1_000_000_000, 990_000_000, 960, 0),
+            (0, 480)
+        );
+        assert_eq!(
+            audio_alignment(1_000_000_000, 990_000_000, 480, 960),
+            (0, 480)
+        );
+    }
+    #[test]
+    fn rejects_invalid_options_before_starting_devices_or_creating_files() {
+        let mut options = SessionOptions::default();
+        assert!(options.validate().is_err());
+        options.server = Some("rtmp://localhost/live".into());
+        assert!(options.validate().is_err());
+        options.key = "secret".into();
+        assert!(options.validate().is_ok());
+        for size in [(0, 720), (321, 720), (1920, 1081), (4096, 2160)] {
+            options.width = size.0;
+            options.height = size.1;
+            assert!(options.validate().is_err());
+        }
+        options.width = 1280;
+        options.height = 720;
+        options.server = Some("rtmp://user@localhost/live".into());
+        assert!(options.validate().is_err());
+    }
+}

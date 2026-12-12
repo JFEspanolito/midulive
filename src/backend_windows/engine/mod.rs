@@ -1,4 +1,16 @@
 //! Windows engine foundations. Acquisition and streaming are not connected yet.
 pub mod capture;
+pub mod core;
+#[path = "../../common/engine/flv.rs"]
+pub mod flv;
+#[path = "../../common/engine/flv_file.rs"]
+pub mod flv_file;
 pub mod gpu;
+pub mod output;
+#[path = "../../common/engine/rtmp.rs"]
+pub mod rtmp;
 pub mod sys;
+
+pub mod audio;
+pub mod devices;
+pub mod video_encoder;

@@ -258,6 +258,15 @@ impl Render for Preview {
 
 pub fn run() -> anyhow::Result<()> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if arguments.is_empty() {
+        return crate::windows_live::run_panel();
+    }
+    if arguments
+        .first()
+        .is_some_and(|argument| argument == "--windows-live")
+    {
+        return crate::windows_live::run_cli(&arguments[1..]);
+    }
     let benchmark = if arguments
         .first()
         .is_some_and(|argument| argument == "--windows-preview-benchmark")
@@ -274,10 +283,13 @@ pub fn run() -> anyhow::Result<()> {
         [argument] if argument == "--windows-preview-smoke" => true,
         [argument] if argument == "--help" || argument == "-h" => {
             println!(
-                "Midulive Windows GPU preview\n\nUsage: midulive [--windows-preview-smoke]\n\n--windows-preview-smoke  Present three hardware GPU frames and exit\n--help                   Show this help\n\nCapture, streaming and the Mac CLI commands are not implemented on Windows yet."
+                "Midulive Windows\n\nUsage: midulive [--windows-preview-smoke]\n\nNo arguments: open Windows live controls.\n--windows-preview-smoke  Present three hardware GPU frames and exit\n--help                   Show this help\n\nThe Mac CLI commands are not implemented on Windows."
             );
             println!(
                 "\nBenchmark: midulive --windows-preview-benchmark [--seconds N] [--size WIDTHxHEIGHT]\nN: 1-60 seconds, default 5; size: 320x180 through 3840x2160, default 1280x720.\nIncludes one second of warm-up and emits a JSON report for GPU test frames only."
+            );
+            println!(
+                "\nLive: midulive --windows-live [--record NEW.flv] [--rtmp rtmp[s]://server/app] [--seconds N] [--source desktop|test] [--audio system|mic|silence] [--size WIDTHxHEIGHT] [--fps 15|30|60]\nSet MIDULIVE_STREAM_KEY for CLI streaming; never put credentials in command arguments.\nAt least one output required; default duration 10 seconds, size 1280x720, 30 FPS.\nUses primary-desktop CPU readback and software H.264/AAC. No automatic reconnect."
             );
             return Ok(());
         }
