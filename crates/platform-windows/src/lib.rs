@@ -65,6 +65,15 @@ use frames::FramePool;
 pub use frames::{AdapterInfo, FramePoolStats, GpuFrame};
 mod metrics;
 pub use metrics::PerformanceSnapshot;
+mod audio;
+pub use audio::{
+    AAC_AUDIO_SPECIFIC_CONFIG, AUDIO_SAMPLE_RATE, AacEncoder, EncodedAudio, WasapiCapture,
+};
+pub use audio::{CapturedAudio, audio_clock_ns};
+mod desktop;
+mod video;
+pub use desktop::{CapturedVideo, DesktopCapture};
+pub use video::{EncodedVideo, VideoEncoder};
 
 struct Gpu {
     back_buffer: Option<ID3D11Texture2D>,
