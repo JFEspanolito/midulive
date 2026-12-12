@@ -17,7 +17,7 @@ These are in-session engineering samples, not production performance guarantees 
 | 1280x720 | 60.15 | 17.71 ms | 11.86% | 0 | 0 |
 | 1920x1080 | 60.13 | 17.49 ms | 11.86% | 0 | 0 |
 
-Raw reports: [720p](windows-preview-1280x720.json), [1080p](windows-preview-1920x1080.json).
+Raw reports: [720p](../../benchmarks/windows-preview-1280x720.json), [1080p](../../benchmarks/windows-preview-1920x1080.json).
 
 Both controlled samples reported an active GPUI window, `HighPower`, and GPUI thermal state `Nominal` at measurement start/end. The latter is GPUI's scheduling state, not a measured GPU temperature. Each measured period presented 301 frames; short-window boundary counting can make reported FPS slightly greater than the nominal 60. Frame intervals, sample counts and actual duration are available in the raw reports.
 

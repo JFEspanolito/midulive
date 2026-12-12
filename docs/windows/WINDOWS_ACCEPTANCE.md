@@ -1,5 +1,7 @@
 # Windows Phase 4 Acceptance
 
+> Historical milestone evidence. For the current basic live pipeline and remaining work, see [functional testing](WINDOWS_FUNCTIONAL_TESTS.md). Default `cargo run` now opens live controls.
+
 Assessed code baseline: `0d85866` on `addWindowsSupport`.
 Result: **the implemented Windows infrastructure preview passes its available checks; complete Windows application acceptance is blocked by unfinished Phase 2 implementation.**
 
@@ -31,7 +33,7 @@ No application source was changed for this acceptance. Twenty Windows source fil
 
 The initial test worker was interrupted by the server restart after 25 completed tests and before a final native-test result. Recovery checked Git state, the incomplete log and the absence of running Cargo/test processes. The full cached test command was then repeated once to obtain the complete result above; no interrupted run was presented as successful.
 
-Machine-readable current evidence, probe outcomes and the exact empty-file inventory are in [windows-phase4-evidence.json](acceptance/windows-phase4-evidence.json).
+Machine-readable current evidence, probe outcomes and the exact empty-file inventory are in [windows-phase4-evidence.json](../acceptance/windows-phase4-evidence.json).
 
 ## Unavailable or Skipped Proof
 

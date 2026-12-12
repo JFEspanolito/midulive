@@ -73,6 +73,10 @@ cargo run --release
 
 Signing in to Twitch or YouTube needs your own app credentials in `.env.local`: see [Development](docs/DEVELOPMENT.md#platform-credentials).
 
+## Windows development
+
+This branch also provides a basic Windows desktop/RTMP/FLV pipeline. It currently uses software H.264/AAC and has a separate initial control panel; the macOS features and performance figures above do not describe Windows parity. See [Windows support and testing](docs/windows/README.md) before running `cargo run --locked` on Windows.
+
 ## Thanks
 
 To [OBS Studio](https://obsproject.com) and everyone who has built it over the years. For more than a decade they have made live streaming free and open for everyone, and their work is the bar every streaming app is measured against. Midulive is an independent project that shares no code with OBS Studio, but it owes a lot to the path they opened. Thank you.

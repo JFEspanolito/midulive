@@ -2,9 +2,12 @@
 
 Branch: `addWindowsSupport`.
 Goal: add Windows support while preserving existing macOS behavior, features, and performance characteristics.
-Active implementation: Phase 3 measurement of the current Windows preview, tracked in `odd/tasks/windows-phase-3-performance.md`. Phase 2 row 1 is implemented; rows 2-9 remain pending. Earlier evidence remains in the corresponding task documents.
+Active implementation: the connected basic Windows live pipeline is tracked in `odd/task/windows/windows-functional-pipeline.md`. See `docs/windows/WINDOWS_FUNCTIONAL_TESTS.md` for actual capabilities, local proof and remaining feature work. Phase 2 rows 2, 3, 5 and 8 are partially implemented; full parity is not complete.
 
 ## Current State
+
+The bullets below describe the original preview milestone. The current entry point opens a basic live control panel and supports primary desktop capture, software H.264/AAC, WASAPI audio, RTMP and FLV recording. See the functional testing document for the authoritative current boundary.
+
 
 - Application sources are organized under `src/common` and `src/backend_mac`.
 - The existing macOS native crate remains in `crates/platform`.
@@ -27,7 +30,7 @@ Active implementation: Phase 3 measurement of the current Windows preview, track
 
 ## Phase 1: Prepare the Infrastructure
 
-Status: implemented for the Windows infrastructure preview, with independent Windows verification passed. Manual visual inspection and native Mac validation remain pending. See `docs/WINDOWS.md` and `odd/tasks/windows-phase-1.md` for observed results and remaining boundaries.
+Status: implemented for the Windows infrastructure preview, with independent Windows verification passed. Manual visual inspection and native Mac validation remain pending. See `docs/windows/WINDOWS.md` and `odd/task/windows/windows-phase-1.md` for observed results and remaining boundaries.
 
 1. Define the supported Windows versions and architectures before finalizing API requirements. Detect GPU and codec capabilities rather than assuming their availability.
 2. Separate native dependencies by compilation target in Cargo while preserving the Mac dependency graph.
@@ -38,7 +41,7 @@ Status: implemented for the Windows infrastructure preview, with independent Win
 7. Prove resource interoperability before committing to the full capture and encoder design. Investigate Windows Graphics Capture, Direct3D 11, and Media Foundation as the initial native video path.
 8. Add target-specific startup/module wiring incrementally. Do not make incomplete Windows modules appear to provide working features.
 
-Implementation boundary: the current GPUI surface API is Apple-only. Phase 1 uses a hardware D3D11 child HWND hosted by GPUI, with GPU texture-to-swap-chain presentation. This does not yet establish GPUI scene texture import or capture/encoder resource interoperability. Common modules that require the unfinished engine stay Mac-gated; their remaining native work is listed in `docs/WINDOWS.md`.
+Implementation boundary: the current GPUI surface API is Apple-only. Phase 1 uses a hardware D3D11 child HWND hosted by GPUI, with GPU texture-to-swap-chain presentation. This does not yet establish GPUI scene texture import or capture/encoder resource interoperability. Common modules that require the unfinished engine stay Mac-gated; their remaining native work is listed in `docs/windows/WINDOWS.md`.
 
 ### Phase 1 Acceptance
 
@@ -50,7 +53,7 @@ Implementation boundary: the current GPUI surface API is Apple-only. Phase 1 use
 
 ## Phase 2: Implement the Windows Backend
 
-Status: row 1 is implemented; Windows-functional checks and independent risk verification passed. Evidence is tracked in `odd/tasks/windows-phase-2-foundations.md`. Rows 2-9 remain pending. This is an incremental foundation delivery, not complete Windows streaming support.
+Status: row 1 is implemented; Windows-functional checks and independent risk verification passed. Evidence is tracked in `odd/task/windows/windows-phase-2-foundations.md`. Rows 2-9 remain pending. This is an incremental foundation delivery, not complete Windows streaming support.
 
 All paths in the table are relative to `src/backend_windows/`. The order describes dependency milestones, not a requirement to finish an entire file before connecting anything else.
 
@@ -78,7 +81,7 @@ Browser and segmentation feasibility should be investigated before their final i
 
 ## Phase 3: Preserve and Measure Performance
 
-Status: implemented and independently verified for the existing Windows GPU preview. Native snapshots, bounded benchmark accumulation, explicit scheduling context and real 720p/1080p samples are documented in `docs/WINDOWS_BENCHMARK.md` and `docs/benchmarks/README.md`. Verification evidence is tracked in `odd/tasks/windows-phase-3-performance.md`. GPU execution/utilization, A/V drift and full streaming workloads remain unavailable until their implementations exist; Phase 2 rows 2-9 are not marked complete.
+Status: implemented and independently verified for the existing Windows GPU preview. Native snapshots, bounded benchmark accumulation, explicit scheduling context and real 720p/1080p samples are documented in `docs/windows/WINDOWS_BENCHMARK.md` and `docs/windows/benchmarks/README.md`. Verification evidence is tracked in `odd/task/windows/windows-phase-3-performance.md`. GPU execution/utilization, A/V drift and full streaming workloads remain unavailable until their implementations exist; Phase 2 rows 2-9 are not marked complete.
 
 These criteria apply throughout implementation, not only after feature completion.
 
@@ -94,7 +97,7 @@ These criteria apply throughout implementation, not only after feature completio
 
 ## Phase 4: Acceptance and Delivery
 
-Status: executed for the available Windows preview, with 28 tests, development build, GPU smoke and 720p/1080p benchmark probes passing. Full acceptance is **blocked** by unfinished Phase 2 rows 2-9 (20 empty Windows files). Native Mac, visual and release/package proof remain pending or unavailable. See `docs/WINDOWS_ACCEPTANCE.md` and `docs/acceptance/windows-phase4-evidence.json`. This phase is not marked fully complete.
+Status: executed for the available Windows preview, with 28 tests, development build, GPU smoke and 720p/1080p benchmark probes passing. Full acceptance is **blocked** by unfinished Phase 2 rows 2-9 (20 empty Windows files). Native Mac, visual and release/package proof remain pending or unavailable. See `docs/windows/WINDOWS_ACCEPTANCE.md` and `docs/acceptance/windows-phase4-evidence.json`. This phase is not marked fully complete.
 
 Prove milestones in this order:
 

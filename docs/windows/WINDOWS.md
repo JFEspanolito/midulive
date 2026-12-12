@@ -1,5 +1,7 @@
 # Windows Infrastructure Preview
 
+> Historical milestone evidence. For the current basic live pipeline and remaining work, see [functional testing](WINDOWS_FUNCTIONAL_TESTS.md). Default `cargo run` now opens live controls.
+
 Phase 1 provides a GPUI window with a hardware Direct3D 11 child preview. It is not yet the Windows streaming application: capture, encoding, configuration editing, recording, web sources and streaming remain Phase 2 work.
 
 ## Build and Run
