@@ -227,7 +227,7 @@ fn run_session(
         width: options.width,
         height: options.height,
         fps: options.fps,
-        video_kbps: 4000,
+        video_kbps: options.video_bitrate / 1000,
         audio_kbps: 128,
         hevc: false,
     }))?;
@@ -467,6 +467,29 @@ fn write_video(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recording_metadata_reports_the_selected_video_bitrate() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("selected-bitrate.flv");
+        let options = SessionOptions {
+            width: 320,
+            height: 180,
+            video_bitrate: 12_000_000,
+            source: Source::Test,
+            audio: AudioSource::Silence,
+            recording: Some(path.clone()),
+            seconds: Some(1),
+            ..Default::default()
+        };
+        let mut session = Session::start(options).unwrap();
+        session.join();
+        assert!(session.status().error.is_none());
+        let bytes = std::fs::read(path).unwrap();
+        let name = b"videodatarate";
+        let value = bytes.windows(name.len()).position(|field| field == name).unwrap() + name.len();
+        assert_eq!(bytes[value], 0, "Expected an AMF number");
+        assert_eq!(f64::from_be_bytes(bytes[value + 1..value + 9].try_into().unwrap()), 12_000.0);
+    }
     #[test]
     fn selectable_quality_accepts_native_resolution_and_validates_bitrate() {
         let mut options = SessionOptions {

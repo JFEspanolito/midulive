@@ -69,6 +69,9 @@ The live CLI defaults to ten seconds; it prints a final JSON status and exits no
 
 ### Live control enhancements (2026-12-14)
 
+- Follow-up regression: selecting a different video bitrate configured the encoder correctly but still advertised 4000 kbps in FLV/RTMP metadata. Metadata now derives from the selected bitrate. A real one-second FLV recording test reproduced 4000 instead of 12000 kbps before the fix and checks the AMF value in the resulting file.
+- After that correction, the full `cargo test --workspace --locked --offline` suite passed: **69 passed, 4 ignored**. The earlier executable-lock blocker no longer reproduced during this run. This supersedes the blocked integration-rerun status below; native Mac and external-service/manual acceptance remain pending.
+
 - `cargo check --workspace --all-targets --locked --offline` passed with no compiler errors. Existing dead-code warnings remain. Earlier `LiveSettings` undefined-type diagnostics came from the temporary test-only implementation and do not reproduce with the completed module.
 - Latest `cargo test --workspace --locked --offline --lib --bins`: **58 passed, 4 ignored**. This includes device-mode silent recording, bounded timestamp mixing, server recognition, quality validation, settings creation/restoration and preservation of invalid JSON.
 - The explicit attached-monitor probe detected three outputs: two landscape 2560x1440 displays and one rotated 1080x1920 display. Capture succeeded on both supported landscape monitors; portrait capture remains unsupported.
