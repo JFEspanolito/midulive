@@ -13,10 +13,10 @@ Windows currently opens a separate basic live panel, not the complete Mac applic
 | Area | Existing Mac behavior still missing from Windows |
 | --- | --- |
 | UI and language | Full common editor UI. The live panel now reuses Spanish/English/system localization with a persisted language selector; the common editor remains Mac-gated in `src/main.rs`. |
-| Scenes and preview | Scene editor, capture preview, GPU composition, transforms/crop, transitions and multiple canvases. Windows `engine/compositor.rs` is empty; the diagnostic GPU preview is a separate path. |
+| Scenes and preview | Scene editor, GPU composition, transforms/crop, transitions and multiple canvases. A single-capture preview is already connected. Windows `engine/compositor.rs` is empty; the diagnostic GPU preview is a separate path. |
 | Sources | Window and camera capture, cursor composition, images, text, colors and counters. The active Windows source enum only supports Desktop/Test. |
 | Encoding and recording | Hardware video encoding, GPU capture-to-encoder transport, HEVC, MP4 recording and recording indices. Windows currently uses software H.264 and FLV. |
-| Audio | Per-source gain/mute controls, meters and voice processing. Device selection and two-source mixing already work. |
+| Audio | Voice processing. Device selection, gain/mute, real stereo meters and two-source mixing already work. |
 | Streaming | Multiple destinations, reconnect/resynchronization, output backlog policies and Twitch Enhanced Broadcasting/multiple qualities. Windows currently has one synchronous destination. |
 | Integrations and effects | Twitch/YouTube account login, chat, alerts, browser/media sources and background segmentation. Preset links do not implement these integrations. |
 | Configuration and delivery | Full profiles, scene/destination settings, OBS import, updater, installer and signed Windows release delivery. Windows setting.json stores device/path preferences and language; it is not the complete Mac project/profile model. |

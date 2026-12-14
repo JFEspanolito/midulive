@@ -5,6 +5,7 @@ use super::{
     video_encoder::{EncodedVideo, VideoEncoder},
 };
 use super::{flv, output::Output};
+use super::preview::{PreviewSlot, fill_test_pattern};
 use anyhow::{Context, Result, ensure};
 use std::{
     path::PathBuf,
@@ -133,10 +134,17 @@ pub struct Session {
     stop: Arc<AtomicBool>,
     status: Arc<Mutex<SessionStatus>>,
     worker: Option<JoinHandle<()>>,
+    preview: Option<Arc<PreviewSlot>>,
     audio_controls: Arc<Mutex<AudioControls>>,
 }
 impl Session {
-    pub fn start(mut options: SessionOptions) -> Result<Self> {
+    pub fn start(options: SessionOptions) -> Result<Self> {
+        Self::start_internal(options, false)
+    }
+    pub fn start_with_preview(options: SessionOptions) -> Result<Self> {
+        Self::start_internal(options, true)
+    }
+    fn start_internal(mut options: SessionOptions, with_preview: bool) -> Result<Self> {
         // Match the shared RTMP transport's wire normalization before validation or redaction.
         options.key = options.key.trim().to_owned();
         options.validate()?;
@@ -149,11 +157,13 @@ impl Session {
         let worker_controls = audio_controls.clone();
         let worker_stop = stop.clone();
         let worker_status = status.clone();
+        let preview = with_preview.then(|| Arc::new(PreviewSlot::default()));
+        let worker_preview = preview.clone();
         let worker = thread::Builder::new()
             .name("windows-live".into())
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    run_session(&options, &worker_stop, &worker_status, &worker_controls)
+                    run_session(&options, &worker_stop, &worker_status, &worker_controls, worker_preview.as_deref())
                 }));
                 let error = match result {
                     Ok(Ok(())) => None,
@@ -178,7 +188,11 @@ impl Session {
             status,
             worker: Some(worker),
             audio_controls,
+            preview,
         })
+    }
+    pub fn preview_snapshot(&self, after: u64) -> Option<(Arc<platform_windows::CapturedVideo>, u64)> {
+        self.preview.as_ref()?.wait_newer(after, Duration::ZERO)
     }
     pub fn status(&self) -> SessionStatus {
         self.status
@@ -216,6 +230,7 @@ fn run_session(
     stop: &AtomicBool,
     status: &Mutex<SessionStatus>,
     controls: &Mutex<AudioControls>,
+    preview: Option<&PreviewSlot>,
 ) -> Result<()> {
     let mut capture = if options.source == Source::Desktop {
         Some(DesktopCapture::for_display(options.display_device.as_deref()).context("Desktop capture unavailable")?)
@@ -262,6 +277,7 @@ fn run_session(
     let mut samples = 0u64;
     let mut video_header = false;
     let mut latest_desktop = None;
+    let mut preview_tick = None;
     let mut test_frame = vec![0u8; options.width as usize * options.height as usize * 4];
 
     let result = (|| -> Result<()> {
@@ -279,6 +295,8 @@ fn run_session(
                 let pts_ns = elapsed.as_nanos() as u64;
                 let encoded = if let Some(capture) = &mut capture {
                     if let Some(frame) = capture.capture()? {
+                        let frame = Arc::new(frame);
+                        if let Some(preview) = preview { preview.publish(frame.clone()); }
                         latest_desktop = Some(frame);
                     }
                     // Desktop duplication emits only changes. Repeat the last owned image
@@ -290,14 +308,16 @@ fn run_session(
                         .unwrap_or_default()
                 } else {
                     // Moving bars make frozen/incorrect timestamps visible in decoded test media.
-                    for (i, pixel) in test_frame.chunks_exact_mut(4).enumerate() {
-                        let x = (i % options.width as usize) as u64;
-                        pixel.copy_from_slice(&[
-                            (x.wrapping_add(tick * 4) % 256) as u8,
-                            (tick * 3 % 256) as u8,
-                            180,
-                            255,
-                        ]);
+                    fill_test_pattern(&mut test_frame, options.width, tick);
+                    if let Some(preview) = preview {
+                        let current = pts_ns / 100_000_000;
+                        if preview_tick != Some(current) {
+                            preview.publish(Arc::new(platform_windows::CapturedVideo {
+                                width: options.width, height: options.height, stride: options.width as usize * 4,
+                                bgra: test_frame.clone(),
+                            }));
+                            preview_tick = Some(current);
+                        }
                     }
                     encoder.encode_bgra(&test_frame, options.width as usize * 4, pts_ns)?
                 };
@@ -505,6 +525,26 @@ fn write_video(
 mod tests {
     use super::*;
     #[test]
+    fn opt_in_preview_shares_recording_frames_and_retains_ownership() {
+        let directory = tempfile::tempdir().unwrap();
+        let options = SessionOptions {
+            width: 320, height: 180, source: Source::Test, audio: AudioSource::Silence,
+            recording: Some(directory.path().join("preview.flv")), seconds: Some(1), ..Default::default()
+        };
+        let mut session = Session::start_with_preview(options).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let frame = loop {
+            if let Some((frame, _)) = session.preview_snapshot(0) { break frame; }
+            assert!(Instant::now() < deadline, "No preview frame from recording");
+            thread::sleep(Duration::from_millis(10));
+        };
+        session.join();
+        assert!(session.status().error.is_none());
+        assert_eq!((frame.width, frame.height, frame.stride), (320, 180, 1280));
+        assert_eq!(frame.bgra.len(), 320 * 180 * 4);
+        assert_eq!(frame.bgra[3], 255);
+    }
+    #[test]
     fn recording_metadata_reports_the_selected_video_bitrate() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("selected-bitrate.flv");
@@ -559,6 +599,7 @@ mod tests {
             ..Default::default()
         };
         let mut session = Session::start(options).unwrap();
+        assert!(session.preview_snapshot(0).is_none(), "Legacy sessions do not enable preview implicitly");
         let deadline = Instant::now() + Duration::from_secs(5);
         while session.status().video_frames < 3
             && session.status().running
