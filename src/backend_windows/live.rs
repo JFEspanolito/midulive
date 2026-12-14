@@ -2,6 +2,7 @@
 #[path = "settings.rs"]
 mod settings;
 use settings::LiveSettings;
+use crate::windows_engine::audio::AudioControls;
 use crate::i18n::{self, Language, tr};
 use crate::windows_engine::core::{AudioSource, Session, SessionOptions, Source};
 use anyhow::{Result, bail};
@@ -10,6 +11,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     input::{Input, InputEvent, InputState},
     menu::{DropdownMenu as _, PopupMenuItem},
+    slider::{Slider, SliderEvent, SliderState},
 };
 use gpui_kit::{prelude::*, *};
 use std::{cell::Cell, rc::Rc, time::Duration};
@@ -172,6 +174,9 @@ struct LivePanel {
     message: PanelMessage,
     language: Language,
     settings_path: Option<std::path::PathBuf>,
+    audio_sliders: [Entity<SliderState>; 2],
+    audio_peaks: [[f32; 2]; 2],
+    mix_peak: f32,
 }
 impl LivePanel {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -184,6 +189,7 @@ impl LivePanel {
                     .update(cx, |this, cx| {
                         if let Some(session) = &mut this.session {
                             let state = session.status();
+                            (this.audio_peaks, this.mix_peak) = session.take_audio_peaks();
                             this.message = if let Some(error) = state.error {
                                 PanelMessage::Stopped(error)
                             } else if state.running {
@@ -221,6 +227,7 @@ impl LivePanel {
             display_device: displays.iter().find(|display| display.primary).map(|display| display.device_name.clone()),
             recording_path: String::new(),
             language: Language::System,
+            audio_controls: quality.audio_controls,
         };
         let (settings_path, saved, settings_error) = match settings::path().and_then(|path| {
             LiveSettings::load_or_create(&path, &defaults).map(|saved| (path, saved))
@@ -232,6 +239,7 @@ impl LivePanel {
         quality.input_device = saved.input_device;
         quality.output_device = saved.output_device;
         quality.display_device = saved.display_device;
+        quality.audio_controls = saved.audio_controls;
         let server = cx.new(|cx| InputState::new(window, cx).placeholder(tr("rtmp://servidor/app (opcional al grabar)", "rtmp://server/app (optional when recording)")));
         cx.subscribe_in(&server, window, |_, _, event: &InputEvent, _, cx| {
             if matches!(event, InputEvent::Change) { cx.notify(); }
@@ -242,6 +250,16 @@ impl LivePanel {
         cx.subscribe_in(&recording, window, |this, _, event: &InputEvent, _, cx| {
             if matches!(event, InputEvent::Change) { this.save_settings(cx); }
         }).detach();
+        let audio_sliders = std::array::from_fn(|source| {
+            let slider = cx.new(|_| SliderState::new().min(0.).max(2.).step(0.01).default_value(quality.audio_controls.sources[source].gain));
+            cx.subscribe(&slider, move |this: &mut Self, _, event: &SliderEvent, cx| {
+                let (SliderEvent::Change(value) | SliderEvent::Release(value)) = event;
+                let mut controls = this.quality.audio_controls;
+                controls.sources[source].gain = value.start();
+                this.update_audio_controls(controls, matches!(event, SliderEvent::Release(_)), cx);
+            }).detach();
+            slider
+        });
         let mut panel = Self {
             server,
             key: cx.new(|cx| {
@@ -257,6 +275,9 @@ impl LivePanel {
             session: None,
             message,
             settings_path,
+            audio_sliders,
+            audio_peaks: [[0.0; 2]; 2],
+            mix_peak: 0.0,
             language: saved.language,
         };
         panel.auto_setup(cx);
@@ -271,9 +292,22 @@ impl LivePanel {
             display_device: self.quality.display_device.clone(),
             recording_path: self.recording.read(cx).value().to_string(),
             language: self.language,
+            audio_controls: self.quality.audio_controls,
         };
         if let Err(error) = settings.save(path) {
             self.message = PanelMessage::SaveError(format!("{error:#}"));
+        }
+        cx.notify();
+    }
+    fn update_audio_controls(&mut self, controls: AudioControls, persist: bool, cx: &mut Context<Self>) {
+        let result = controls.validate().and_then(|_| {
+            self.session.as_ref().map_or(Ok(()), |session| session.set_audio_controls(controls))
+        });
+        if let Err(error) = result {
+            self.message = PanelMessage::AudioError(error.to_string());
+        } else {
+            self.quality.audio_controls = controls;
+            if persist { self.save_settings(cx); }
         }
         cx.notify();
     }
@@ -404,6 +438,30 @@ impl Render for LivePanel {
         };
         let audio_input = audio_select(true);
         let audio_output = audio_select(false);
+        let audio_controls = (0..2).map(|source| {
+            let control = self.quality.audio_controls.sources[source];
+            let enabled = if source == 0 { self.quality.input_device.is_some() } else { self.quality.output_device.is_some() };
+            let peaks = if running && enabled && !control.muted { self.audio_peaks[source] } else { [0.0; 2] };
+            let peak = peaks[0].max(peaks[1]);
+            let meter = div().flex().gap_1().children(peaks.into_iter().map(|peak| {
+                div().flex_1().h(px(7.)).bg(rgb(0x303846))
+                    .child(div().h_full().w(relative(peak.clamp(0.0, 1.0))).bg(rgb(if peak >= 1.0 { 0xe25353 } else { 0x47c98a })))
+            }));
+            div().flex_1().flex().flex_col().gap_1()
+                .child(div().flex().gap_2().items_center()
+                    .child(if source == 0 { tr("Entrada", "Input") } else { tr("Salida", "Output") })
+                    .child(format!("{:.0}%", control.gain * 100.0))
+                    .child(if peak >= 1.0 { tr("Saturación", "Clipping") } else if peak == 0.0 { tr("Sin señal", "No signal") } else { "" })
+                    .child(Button::new(("audio-mute", source)).label(if control.muted { tr("Activar sonido", "Unmute") } else { tr("Silenciar", "Mute") })
+                        .text_color(rgb(0x000000)).disabled(!enabled)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let mut controls = this.quality.audio_controls;
+                            controls.sources[source].muted = !controls.sources[source].muted;
+                            this.update_audio_controls(controls, true, cx);
+                        }))))
+                .child(Slider::new(&self.audio_sliders[source]).disabled(!enabled))
+                .child(meter)
+        }).collect::<Vec<_>>();
         let selected = self.quality.display_device.clone();
         let display_label = self.displays.iter().find(|display| selected.as_ref().map_or(display.primary, |name| *name == display.device_name))
             .map(|display| format!("{} · {}×{}", display.device_name, display.width, display.height))
@@ -478,6 +536,8 @@ impl Render for LivePanel {
             .child(div().grid().grid_cols(4).gap_2().items_center()
                 .child(tr("Entrada", "Input")).child(audio_input)
                 .child(tr("Salida", "Output")).child(audio_output))
+            .child(div().flex().gap_4().children(audio_controls))
+            .when(running && self.mix_peak >= 1.0, |el| el.child(div().text_color(rgb(0xe25353)).child(tr("La mezcla satura: reduce la ganancia", "Mix clipping: lower gain"))))
             .child(div().child(tr("Servidor RTMP", "RTMP server")))
             .child(div().flex().gap_2().items_center()
                 .child(div().flex_1().min_w_0().child(Input::new(&self.server).text_color(rgb(0x000000)).disabled(running)))
@@ -558,6 +618,18 @@ mod tests {
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|s| s.to_string()).collect()
     }
+    #[test]
+    fn legacy_cli_audio_modes_keep_neutral_controls_and_status_output() {
+        for mode in ["system", "mic", "silence"] {
+            let options = parse(&args(&["--rtmp", "rtmp://localhost/live", "--audio", mode]), "secret".into()).unwrap();
+            assert_eq!(options.audio_controls, super::AudioControls::default());
+        }
+        let json = serde_json::to_value(crate::windows_engine::core::SessionStatus::default()).unwrap();
+        assert_eq!(json.as_object().unwrap().len(), 5);
+        assert!(json.get("audio_peaks").is_none());
+        assert!(json.get("mix_peak").is_none());
+    }
+
     #[test]
     fn live_options_validate_without_starting_native_devices() {
         let good = args(&[

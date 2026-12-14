@@ -1,6 +1,6 @@
 //! A single-owner capture/codec session. Native COM objects never cross threads.
 use super::{
-    audio::{AacEncoder, AudioMixer, WasapiCapture},
+    audio::{AacEncoder, AudioControls, AudioMixer, WasapiCapture},
     devices::DesktopCapture,
     video_encoder::{EncodedVideo, VideoEncoder},
 };
@@ -40,6 +40,7 @@ pub struct SessionOptions {
     pub audio: AudioSource,
     pub input_device: Option<String>,
     pub output_device: Option<String>,
+    pub audio_controls: AudioControls,
     pub server: Option<String>,
     // Intentionally no Debug implementation: credentials must never appear in diagnostics.
     pub key: String,
@@ -58,6 +59,7 @@ impl Default for SessionOptions {
             audio: AudioSource::System,
             input_device: None,
             output_device: None,
+            audio_controls: AudioControls::default(),
             server: None,
             key: String::new(),
             recording: None,
@@ -67,6 +69,7 @@ impl Default for SessionOptions {
 }
 impl SessionOptions {
     pub fn validate(&self) -> Result<()> {
+        self.audio_controls.validate()?;
         ensure!(
             self.width >= 320
                 && self.width <= 3840
@@ -121,11 +124,16 @@ pub struct SessionStatus {
     pub audio_packets: u64,
     pub elapsed_ms: u64,
     pub error: Option<String>,
+    #[serde(skip)]
+    pub audio_peaks: [[f32; 2]; 2],
+    #[serde(skip)]
+    pub mix_peak: f32,
 }
 pub struct Session {
     stop: Arc<AtomicBool>,
     status: Arc<Mutex<SessionStatus>>,
     worker: Option<JoinHandle<()>>,
+    audio_controls: Arc<Mutex<AudioControls>>,
 }
 impl Session {
     pub fn start(mut options: SessionOptions) -> Result<Self> {
@@ -137,13 +145,15 @@ impl Session {
             running: true,
             ..Default::default()
         }));
+        let audio_controls = Arc::new(Mutex::new(options.audio_controls));
+        let worker_controls = audio_controls.clone();
         let worker_stop = stop.clone();
         let worker_status = status.clone();
         let worker = thread::Builder::new()
             .name("windows-live".into())
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    run_session(&options, &worker_stop, &worker_status)
+                    run_session(&options, &worker_stop, &worker_status, &worker_controls)
                 }));
                 let error = match result {
                     Ok(Ok(())) => None,
@@ -152,6 +162,8 @@ impl Session {
                 };
                 let mut state = worker_status.lock().unwrap_or_else(|p| p.into_inner());
                 state.running = false;
+                state.audio_peaks = [[0.0; 2]; 2];
+                state.mix_peak = 0.0;
                 // MFT/server errors can quote rejected inputs; redact secrets before publishing a status.
                 state.error = error.map(|text| {
                     if options.key.is_empty() {
@@ -165,6 +177,7 @@ impl Session {
             stop,
             status,
             worker: Some(worker),
+            audio_controls,
         })
     }
     pub fn status(&self) -> SessionStatus {
@@ -172,6 +185,15 @@ impl Session {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone()
+    }
+    pub fn set_audio_controls(&self, controls: AudioControls) -> Result<()> {
+        controls.validate()?;
+        *self.audio_controls.lock().unwrap_or_else(|p| p.into_inner()) = controls;
+        Ok(())
+    }
+    pub fn take_audio_peaks(&self) -> ([[f32; 2]; 2], f32) {
+        let mut status = self.status.lock().unwrap_or_else(|p| p.into_inner());
+        (std::mem::take(&mut status.audio_peaks), std::mem::take(&mut status.mix_peak))
     }
     pub fn request_stop(&self) {
         self.stop.store(true, Ordering::Release);
@@ -193,6 +215,7 @@ fn run_session(
     options: &SessionOptions,
     stop: &AtomicBool,
     status: &Mutex<SessionStatus>,
+    controls: &Mutex<AudioControls>,
 ) -> Result<()> {
     let mut capture = if options.source == Source::Desktop {
         Some(DesktopCapture::for_display(options.display_device.as_deref()).context("Desktop capture unavailable")?)
@@ -247,6 +270,8 @@ fn run_session(
                 .seconds
                 .is_some_and(|s| origin.elapsed() >= Duration::from_secs(s.into()))
         {
+            // Only copy controls under the lock; native polling/encoding never holds it.
+            mixer.set_controls(*controls.lock().unwrap_or_else(|p| p.into_inner()))?;
             let elapsed = origin.elapsed();
             let tick = (elapsed.as_nanos() * options.fps as u128 / 1_000_000_000) as u64;
             if tick >= next_tick {
@@ -279,7 +304,7 @@ fn run_session(
                 write_video(&mut output, &encoder, encoded, &mut video_header, status)?;
             }
             if let Some(audio) = &mut audio {
-                for packet in audio.poll_timed()? {
+                for mut packet in audio.poll_timed()? {
                     ensure!(
                         !packet.timestamp_error,
                         "Audio device returned an invalid timestamp; restart capture"
@@ -302,6 +327,7 @@ fn run_session(
                         &mut output,
                         status,
                     )?;
+                    mixer.process_source(if options.audio == AudioSource::Microphone { 0 } else { 1 }, &mut packet.samples[skip * 2..]);
                     write_pcm(
                         &packet.samples[skip * 2..],
                         &mut samples,
@@ -332,6 +358,17 @@ fn run_session(
                 write_mix(target, &mut mixer, &mut samples, &mut aac, &mut output, status)?;
             } else {
                 fill_silence(target, &mut samples, &mut aac, &mut output, status)?;
+            }
+            let peaks = mixer.take_peaks();
+            let mix_peak = mixer.take_mix_peak();
+            {
+                let mut state = status.lock().unwrap_or_else(|p| p.into_inner());
+                state.mix_peak = state.mix_peak.max(mix_peak);
+                for source in 0..2 {
+                    for channel in 0..2 {
+                        state.audio_peaks[source][channel] = state.audio_peaks[source][channel].max(peaks[source][channel]);
+                    }
+                }
             }
             status.lock().unwrap_or_else(|p| p.into_inner()).elapsed_ms =
                 elapsed.as_millis() as u64;
@@ -529,8 +566,19 @@ mod tests {
         {
             thread::sleep(Duration::from_millis(10));
         }
+        let before = session.status();
+        let mut controls = AudioControls::default();
+        controls.sources[0].gain = 0.5;
+        controls.sources[1].muted = true;
+        session.set_audio_controls(controls).unwrap();
+        let mut invalid = controls;
+        invalid.sources[1].gain = -1.0;
+        assert!(session.set_audio_controls(invalid).is_err());
+        assert_eq!(*session.audio_controls.lock().unwrap(), controls);
+        assert!(session.status().elapsed_ms >= before.elapsed_ms);
         session.request_stop();
         session.join();
+        assert_eq!(session.take_audio_peaks(), ([[0.0; 2]; 2], 0.0));
         let state = session.status();
         assert!(!state.running);
         assert!(state.error.is_none(), "{:?}", state.error);
