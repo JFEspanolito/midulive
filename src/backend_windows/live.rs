@@ -2,6 +2,7 @@
 #[path = "settings.rs"]
 mod settings;
 use settings::LiveSettings;
+use crate::i18n::{self, Language, tr};
 use crate::windows_engine::core::{AudioSource, Session, SessionOptions, Source};
 use anyhow::{Result, bail};
 use gpui_kit::component::{
@@ -125,6 +126,40 @@ pub fn run_cli(arguments: &[String]) -> Result<()> {
     Ok(())
 }
 
+enum PanelMessage {
+    Ready,
+    DisplayError(String),
+    AudioError(String),
+    SettingsError(String),
+    SaveError(String),
+    AutoSetup(u32, u32, u32, u32),
+    AutoError(String),
+    Starting,
+    Stopping,
+    Stopped(String),
+    Running(u64, u64, u64),
+    Finished(u64, u64),
+}
+
+impl PanelMessage {
+    fn text(&self) -> String {
+        match self {
+            Self::Ready => tr("Listo. Elige un destino y después inicia.", "Ready. Choose a destination, then start.").into(),
+            Self::DisplayError(error) => trf!("No se pudieron detectar las pantallas: {error}", "Display discovery failed: {error}"),
+            Self::AudioError(error) => trf!("No se pudieron detectar los dispositivos de audio: {error}", "Audio device discovery failed: {error}"),
+            Self::SettingsError(error) => trf!("Configuración no disponible: {error}", "Settings unavailable: {error}"),
+            Self::SaveError(error) => trf!("No se pudo guardar la configuración: {error}", "Could not save settings: {error}"),
+            Self::AutoSetup(width, height, fps, mbps) => trf!("Configuración automática: {width}×{height}, {fps} FPS, {mbps} Mbps. Valores estimados; ajústalos si la salida no mantiene el ritmo.", "Auto setup: {width}×{height}, {fps} FPS, {mbps} Mbps. Estimated settings; adjust if output cannot keep up."),
+            Self::AutoError(error) => trf!("Falló la configuración automática: {error}", "Auto setup failed: {error}"),
+            Self::Starting => tr("Iniciando la captura nativa y los codificadores...", "Starting native capture and encoders...").into(),
+            Self::Stopping => tr("Deteniendo y finalizando los archivos multimedia...", "Stopping and flushing media...").into(),
+            Self::Stopped(error) => trf!("Detenido: {error}", "Stopped: {error}"),
+            Self::Running(elapsed_ms, video_frames, audio_packets) => trf!("En curso: {:.1}s | vídeo {} | AAC {}", "Running: {:.1}s | video {} | AAC {}", *elapsed_ms as f64 / 1000., video_frames, audio_packets),
+            Self::Finished(video_frames, audio_packets) => trf!("Finalizado: {} fotogramas de vídeo, {} paquetes AAC", "Finished: {} video frames, {} AAC packets", video_frames, audio_packets),
+        }
+    }
+}
+
 struct LivePanel {
     server: Entity<InputState>,
     key: Entity<InputState>,
@@ -134,7 +169,8 @@ struct LivePanel {
     audio_devices: Vec<platform_windows::AudioDeviceInfo>,
     displays: Vec<platform_windows::DisplayInfo>,
     session: Option<Session>,
-    message: String,
+    message: PanelMessage,
+    language: Language,
     settings_path: Option<std::path::PathBuf>,
 }
 impl LivePanel {
@@ -149,19 +185,11 @@ impl LivePanel {
                         if let Some(session) = &mut this.session {
                             let state = session.status();
                             this.message = if let Some(error) = state.error {
-                                format!("Stopped: {error}")
+                                PanelMessage::Stopped(error)
                             } else if state.running {
-                                format!(
-                                    "Running: {:.1}s | video {} | AAC {}",
-                                    state.elapsed_ms as f64 / 1000.,
-                                    state.video_frames,
-                                    state.audio_packets
-                                )
+                                PanelMessage::Running(state.elapsed_ms, state.video_frames, state.audio_packets)
                             } else {
-                                format!(
-                                    "Finished: {} video frames, {} AAC packets",
-                                    state.video_frames, state.audio_packets
-                                )
+                                PanelMessage::Finished(state.video_frames, state.audio_packets)
                             };
                             if !state.running {
                                 session.join();
@@ -177,11 +205,11 @@ impl LivePanel {
         })
         .detach();
         let (displays, mut message) = match platform_windows::desktop_displays() {
-            Ok(displays) => (displays, "Ready. Choose a destination, then start.".into()),
-            Err(error) => (Vec::new(), format!("Display discovery failed: {error}")),
+            Ok(displays) => (displays, PanelMessage::Ready),
+            Err(error) => (Vec::new(), PanelMessage::DisplayError(error.to_string())),
         };
         let audio_devices = platform_windows::audio_devices().unwrap_or_else(|error| {
-            message = format!("Audio device discovery failed: {error}");
+            message = PanelMessage::AudioError(error.to_string());
             Vec::new()
         });
         let mut quality = SessionOptions::default();
@@ -192,23 +220,25 @@ impl LivePanel {
             output_device: quality.output_device.clone(),
             display_device: displays.iter().find(|display| display.primary).map(|display| display.device_name.clone()),
             recording_path: String::new(),
+            language: Language::System,
         };
         let (settings_path, saved, settings_error) = match settings::path().and_then(|path| {
             LiveSettings::load_or_create(&path, &defaults).map(|saved| (path, saved))
         }) {
             Ok((path, saved)) => (Some(path), saved, None),
-            Err(error) => (None, defaults, Some(format!("Settings unavailable: {error:#}"))),
+            Err(error) => (None, defaults, Some(PanelMessage::SettingsError(format!("{error:#}")))),
         };
+        i18n::apply(saved.language);
         quality.input_device = saved.input_device;
         quality.output_device = saved.output_device;
         quality.display_device = saved.display_device;
-        let server = cx.new(|cx| InputState::new(window, cx).placeholder("rtmp://server/app (optional when recording)"));
+        let server = cx.new(|cx| InputState::new(window, cx).placeholder(tr("rtmp://servidor/app (opcional al grabar)", "rtmp://server/app (optional when recording)")));
         cx.subscribe_in(&server, window, |_, _, event: &InputEvent, _, cx| {
             if matches!(event, InputEvent::Change) { cx.notify(); }
         }).detach();
         let recording = cx.new(|cx| InputState::new(window, cx)
             .default_value(saved.recording_path)
-            .placeholder("C:\\Videos\\new-recording.flv (optional when streaming)"));
+            .placeholder(tr("C:\\Videos\\new-recording.flv (opcional al transmitir)", "C:\\Videos\\new-recording.flv (optional when streaming)")));
         cx.subscribe_in(&recording, window, |this, _, event: &InputEvent, _, cx| {
             if matches!(event, InputEvent::Change) { this.save_settings(cx); }
         }).detach();
@@ -216,7 +246,7 @@ impl LivePanel {
             server,
             key: cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder("Stream key")
+                    .placeholder(tr("Clave de transmisión", "Stream key"))
                     .masked(true)
             }),
             recording,
@@ -227,6 +257,7 @@ impl LivePanel {
             session: None,
             message,
             settings_path,
+            language: saved.language,
         };
         panel.auto_setup(cx);
         if let Some(error) = settings_error { panel.message = error; }
@@ -239,10 +270,27 @@ impl LivePanel {
             output_device: self.quality.output_device.clone(),
             display_device: self.quality.display_device.clone(),
             recording_path: self.recording.read(cx).value().to_string(),
+            language: self.language,
         };
         if let Err(error) = settings.save(path) {
-            self.message = format!("Could not save settings: {error:#}");
+            self.message = PanelMessage::SaveError(format!("{error:#}"));
         }
+        cx.notify();
+    }
+    fn set_language(&mut self, language: Language, window: &mut Window, cx: &mut Context<Self>) {
+        self.language = language;
+        i18n::apply(language);
+        // Update placeholders on the existing entities, preserving typed values and masking.
+        self.server.update(cx, |state, cx| {
+            state.set_placeholder(tr("rtmp://servidor/app (opcional al grabar)", "rtmp://server/app (optional when recording)"), window, cx);
+        });
+        self.key.update(cx, |state, cx| {
+            state.set_placeholder(tr("Clave de transmisión", "Stream key"), window, cx);
+        });
+        self.recording.update(cx, |state, cx| {
+            state.set_placeholder(tr("C:\\Videos\\new-recording.flv (opcional al transmitir)", "C:\\Videos\\new-recording.flv (optional when streaming)"), window, cx);
+        });
+        self.save_settings(cx);
         cx.notify();
     }
     fn auto_setup(&mut self, cx: &mut Context<Self>) {
@@ -251,18 +299,17 @@ impl LivePanel {
             let display = displays.iter().find(|display| {
                 self.quality.display_device.as_ref().map_or(display.primary, |name| *name == display.device_name)
             }).ok_or_else(|| anyhow::anyhow!("Selected monitor is unavailable"))?;
-            anyhow::ensure!(!display.rotated, "Rotated displays are not supported yet");
             let (width, height, fps, bitrate) = monitor_quality(display.width, display.height, display.refresh_hz, 1);
             anyhow::ensure!(width >= 320 && height >= 180, "Monitor resolution is below the supported minimum");
             self.quality.width = width;
             self.quality.height = height;
             self.quality.fps = fps;
             self.quality.video_bitrate = bitrate;
-            self.message = format!("Auto setup: {width}×{height}, {fps} FPS, {} Mbps. Estimated settings; adjust if output cannot keep up.", bitrate / 1_000_000);
+            self.message = PanelMessage::AutoSetup(width, height, fps, bitrate / 1_000_000);
             self.displays = displays;
             Ok(())
         })();
-        if let Err(error) = result { self.message = format!("Auto setup failed: {error}"); }
+        if let Err(error) = result { self.message = PanelMessage::AutoError(error.to_string()); }
         cx.notify();
     }
     fn start(&mut self, cx: &mut Context<Self>) {
@@ -278,9 +325,9 @@ impl LivePanel {
         match Session::start(options) {
             Ok(session) => {
                 self.session = Some(session);
-                self.message = "Starting native capture and encoders...".into();
+                self.message = PanelMessage::Starting;
             }
-            Err(error) => self.message = error.to_string(),
+            Err(error) => self.message = PanelMessage::Stopped(error.to_string()),
         }
         cx.notify();
     }
@@ -288,22 +335,36 @@ impl LivePanel {
 impl Render for LivePanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let running = self.session.as_ref().is_some_and(|s| s.status().running);
+        let selected_language = self.language;
+        let weak = cx.entity().downgrade();
+        let language = Button::new("language").label(selected_language.label())
+            .text_color(rgb(0x000000)).dropdown_caret(true)
+            .dropdown_menu(move |mut menu, _, _| {
+                for language in Language::ALL {
+                    let weak = weak.clone();
+                    menu = menu.item(PopupMenuItem::new(language.label())
+                        .checked(language == selected_language).on_click(move |_, window, cx| {
+                            weak.update(cx, |this, cx| this.set_language(language, window, cx)).ok();
+                        }));
+                }
+                menu
+            });
         let key_page = stream_key_page(self.server.read(cx).value().as_ref());
-        let get_stream_key = Button::new("get-stream-key").label("Get my Stream Key")
+        let get_stream_key = Button::new("get-stream-key").label(tr("Obtener mi clave", "Get my Stream Key"))
             .w(px(190.)).flex_none().text_color(rgb(0x000000)).disabled(key_page.is_none())
             .on_click(move |_, _, cx| {
                 if let Some(page) = key_page { cx.open_url(page); }
             });
         let server = self.server.clone();
-        let popular_streams = Button::new("popular-streams").label("Popular streams")
+        let popular_streams = Button::new("popular-streams").label(tr("Plataformas populares", "Popular streams"))
             .text_color(rgb(0x000000)).dropdown_caret(true).disabled(running).w(px(190.)).flex_none()
             .dropdown_menu(move |mut menu, _, _| {
                 for (name, url) in POPULAR_STREAMS {
                     let server = server.clone();
-                    menu = menu.item(PopupMenuItem::new(name).on_click(move |_, window, cx| {
+                    menu = menu.item(PopupMenuItem::new(if name == "Custom" { tr("Personalizado", "Custom") } else { name }).on_click(move |_, window, cx| {
                         server.update(cx, |state, cx| {
                             state.set_value(url, window, cx);
-                            state.set_placeholder(if url.is_empty() { "Paste the server URL from your streaming platform" } else { "RTMP server" }, window, cx);
+                            state.set_placeholder(if url.is_empty() { tr("Pega la URL del servidor de tu plataforma de transmisión", "Paste the server URL from your streaming platform") } else { tr("Servidor RTMP", "RTMP server") }, window, cx);
                         });
                     }));
                 }
@@ -313,13 +374,13 @@ impl Render for LivePanel {
             let selected = if input { self.quality.input_device.clone() } else { self.quality.output_device.clone() };
             let devices: Vec<_> = self.audio_devices.iter().filter(|device| device.input == input).cloned().collect();
             let label = devices.iter().find(|device| Some(&device.id) == selected.as_ref()).map(|device| device.name.clone())
-                .unwrap_or_else(|| if selected.is_some() { "Unavailable device".into() } else { "Off".into() });
+                .unwrap_or_else(|| if selected.is_some() { tr("Dispositivo no disponible", "Unavailable device").into() } else { tr("Desactivado", "Off").into() });
             let weak = cx.entity().downgrade();
             Button::new(if input { "audio-input" } else { "audio-output" }).w_full()
                 .label(label).text_color(rgb(0x000000)).dropdown_caret(true).disabled(running)
                 .dropdown_menu(move |mut menu, _, _| {
                     let off_weak = weak.clone();
-                    menu = menu.item(PopupMenuItem::new("Off").checked(selected.is_none()).on_click(move |_, _, cx| {
+                    menu = menu.item(PopupMenuItem::new(tr("Desactivado", "Off")).checked(selected.is_none()).on_click(move |_, _, cx| {
                         off_weak.update(cx, |this, cx| {
                             if input { this.quality.input_device = None; } else { this.quality.output_device = None; }
                             this.save_settings(cx);
@@ -329,7 +390,7 @@ impl Render for LivePanel {
                     for device in &devices {
                         let weak = weak.clone();
                         let id = device.id.clone();
-                        menu = menu.item(PopupMenuItem::new(format!("{}{}", device.name, if device.is_default { " (Default)" } else { "" }))
+                        menu = menu.item(PopupMenuItem::new(format!("{}{}", device.name, if device.is_default { tr(" (Predeterminado)", " (Default)") } else { "" }))
                             .checked(selected.as_ref() == Some(&id)).on_click(move |_, _, cx| {
                                 weak.update(cx, |this, cx| {
                                     if input { this.quality.input_device = Some(id.clone()); } else { this.quality.output_device = Some(id.clone()); }
@@ -346,25 +407,25 @@ impl Render for LivePanel {
         let selected = self.quality.display_device.clone();
         let display_label = self.displays.iter().find(|display| selected.as_ref().map_or(display.primary, |name| *name == display.device_name))
             .map(|display| format!("{} · {}×{}", display.device_name, display.width, display.height))
-            .unwrap_or_else(|| "Desktop (unavailable)".into());
+            .unwrap_or_else(|| tr("Escritorio (no disponible)", "Desktop (unavailable)").into());
         let displays = self.displays.clone();
         let source_kind = self.source;
         let weak = cx.entity().downgrade();
         let source = Button::new("source").text_color(rgb(0x000000))
-            .label(if source_kind == Source::Test { "Source: Test pattern".into() } else { format!("Source: {display_label}") })
+            .label(if source_kind == Source::Test { tr("Fuente: Patrón de prueba", "Source: Test pattern").into() } else { trf!("Fuente: {display_label}", "Source: {display_label}") })
             .dropdown_caret(true).disabled(running)
             .dropdown_menu(move |mut menu, _, _| {
                 for display in &displays {
                     let weak = weak.clone();
                     let name = display.device_name.clone();
                     let checked = source_kind == Source::Desktop && selected.as_ref().map_or(display.primary, |selected| *selected == name);
-                    menu = menu.item(PopupMenuItem::new(format!("{} · {}×{}{}{}", name, display.width, display.height, if display.primary { " (Primary)" } else { "" }, if display.rotated { " (rotation unsupported)" } else { "" }))
+                    menu = menu.item(PopupMenuItem::new(format!("{} · {}×{}{}{}", name, display.width, display.height, if display.primary { tr(" (Principal)", " (Primary)") } else { "" }, if display.rotated { tr(" (Rotada)", " (Rotated)") } else { "" }))
                         .checked(checked).on_click(move |_, _, cx| {
                             weak.update(cx, |this, cx| { this.source = Source::Desktop; this.quality.display_device = Some(name.clone()); this.save_settings(cx); cx.notify(); }).ok();
                         }));
                 }
                 let weak = weak.clone();
-                menu.item(PopupMenuItem::new("Test pattern").checked(source_kind == Source::Test).on_click(move |_, _, cx| {
+                menu.item(PopupMenuItem::new(tr("Patrón de prueba", "Test pattern")).checked(source_kind == Source::Test).on_click(move |_, _, cx| {
                     weak.update(cx, |this, cx| { this.source = Source::Test; cx.notify(); }).ok();
                 }))
             });
@@ -409,34 +470,35 @@ impl Render for LivePanel {
                 menu
             });
         div().size_full().flex().flex_col().gap_4().p_6().bg(rgb(0x151a22)).text_color(rgb(0xe4eaf2))
-            .child(div().text_xl().child("Midulive — Windows live"))
+            .child(div().text_xl().child(tr("Midulive — Transmisión en Windows", "Midulive — Windows live")))
+            .child(div().flex().gap_2().items_center().child(tr("Idioma", "Language")).child(language))
             .child(div().child(format!("{}×{} · {} FPS · H.264 {} Mbps · AAC 128 kbps", self.quality.width, self.quality.height, self.quality.fps, self.quality.video_bitrate / 1_000_000)))
-            .child(div().child("Captures the selected monitor. Keep private content off that display."))
+            .child(div().child(tr("Captura el monitor seleccionado. Mantén el contenido privado fuera de esa pantalla.", "Captures the selected monitor. Keep private content off that display.")))
             .child(source)
             .child(div().grid().grid_cols(4).gap_2().items_center()
-                .child("Input").child(audio_input)
-                .child("Output").child(audio_output))
-            .child(div().child("RTMP server"))
+                .child(tr("Entrada", "Input")).child(audio_input)
+                .child(tr("Salida", "Output")).child(audio_output))
+            .child(div().child(tr("Servidor RTMP", "RTMP server")))
             .child(div().flex().gap_2().items_center()
                 .child(div().flex_1().min_w_0().child(Input::new(&self.server).text_color(rgb(0x000000)).disabled(running)))
                 .child(popular_streams))
             .child(div().flex().gap_2().items_center()
                 .child(div().flex_1().min_w_0().child(Input::new(&self.key).text_color(rgb(0x000000)).disabled(running)))
                 .child(get_stream_key))
-            .child(div().child("Optional local FLV recording (new file only)"))
+            .child(div().child(tr("Grabación local FLV opcional (solo archivos nuevos)", "Optional local FLV recording (new file only)")))
             .child(Input::new(&self.recording).text_color(rgb(0x000000)).disabled(running))
             .child(div().grid().grid_cols(7).gap_2().items_center()
-                .child("Resolution").child(resolution)
+                .child(tr("Resolución", "Resolution")).child(resolution)
                 .child("FPS").child(fps)
-                .child("Bitrate").child(bitrate)
-                .child(Button::new("auto-setup").label("Auto setup").text_color(rgb(0x000000)).disabled(running)
+                .child(tr("Tasa de bits", "Bitrate")).child(bitrate)
+                .child(Button::new("auto-setup").label(tr("Autoajuste", "Auto setup")).text_color(rgb(0x000000)).disabled(running)
                     .on_click(cx.listener(|this, _, _, cx| this.auto_setup(cx)))))
-            .child(Button::new("start-live").primary().label("Start").disabled(running)
+            .child(Button::new("start-live").primary().label(tr("Iniciar", "Start")).disabled(running)
                 .on_click(cx.listener(|this,_,_,cx|this.start(cx))))
-            .child(Button::new("stop-live").label("Stop and finish recording").text_color(rgb(0x000000)).disabled(!running)
-                .on_click(cx.listener(|this,_,_,cx|{if let Some(session)=&this.session{session.request_stop();}this.message="Stopping and flushing media...".into();cx.notify();})))
-            .child(div().child(self.message.clone()))
-            .child(div().text_sm().child("Initial CPU/software encoder path. Scene editing, camera, browser sources and automatic reconnect are not available here yet. Closing waits for the media session to flush."))
+            .child(Button::new("stop-live").label(tr("Detener y finalizar la grabación", "Stop and finish recording")).text_color(rgb(0x000000)).disabled(!running)
+                .on_click(cx.listener(|this,_,_,cx|{if let Some(session)=&this.session{session.request_stop();}this.message=PanelMessage::Stopping;cx.notify();})))
+            .child(div().child(self.message.text()))
+            .child(div().text_sm().child(tr("Codificación inicial por CPU/software. La edición de escenas, cámara, fuentes de navegador y reconexión automática aún no están disponibles aquí. Al cerrar se espera a que finalice la sesión multimedia.", "Initial CPU/software encoder path. Scene editing, camera, browser sources and automatic reconnect are not available here yet. Closing waits for the media session to flush.")))
     }
 }
 

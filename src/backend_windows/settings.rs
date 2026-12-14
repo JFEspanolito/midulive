@@ -6,6 +6,7 @@ use std::{io::Write as _, path::{Path, PathBuf}};
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LiveSettings {
+    pub language: crate::i18n::Language,
     pub input_device: Option<String>,
     pub output_device: Option<String>,
     pub display_device: Option<String>,
@@ -62,12 +63,39 @@ mod tests {
             output_device: None,
             display_device: Some("DISPLAY3".into()),
             recording_path: "E:\\Vídeos\\capture.flv".into(),
+            language: crate::i18n::Language::English,
         };
         selected.save(&path).unwrap();
         assert_eq!(LiveSettings::load_or_create(&path, &defaults).unwrap(), selected);
         let json: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(json.as_object().unwrap().len(), 4);
+        assert_eq!(json.as_object().unwrap().len(), 5);
         assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn legacy_settings_default_to_system_language_without_changing_preferences() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("setting.json");
+        let legacy = br#"{"input_device":"mic","output_device":null,"display_device":"DISPLAY3","recording_path":"capture.flv"}"#;
+        std::fs::write(&path, legacy).unwrap();
+        let saved = LiveSettings::load_or_create(&path, &LiveSettings::default()).unwrap();
+        assert_eq!(saved.language, crate::i18n::Language::System);
+        assert_eq!(saved.input_device.as_deref(), Some("mic"));
+        assert_eq!(saved.output_device, None);
+        assert_eq!(saved.display_device.as_deref(), Some("DISPLAY3"));
+        assert_eq!(saved.recording_path, "capture.flv");
+        assert_eq!(std::fs::read(&path).unwrap(), legacy);
+    }
+
+    #[test]
+    fn restores_every_supported_language() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("setting.json");
+        for language in crate::i18n::Language::ALL {
+            let settings = LiveSettings { language, ..Default::default() };
+            settings.save(&path).unwrap();
+            assert_eq!(LiveSettings::load_or_create(&path, &LiveSettings::default()).unwrap(), settings);
+        }
     }
 
     #[test]

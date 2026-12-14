@@ -6,20 +6,20 @@ Active implementation: the connected basic Windows live pipeline is tracked in `
 
 ## Current State
 
-Windows currently opens a separate basic live panel, not the complete Mac application. It supports selection of landscape monitors, software H.264/AAC, selectable WASAPI input/output devices with mixing, RTMP and FLV recording. The panel has quality controls, monitor-based Auto setup, server presets and local device/path preferences. See the functional testing document for current verification and limits.
+Windows currently opens a separate basic live panel, not the complete Mac application. It supports selection of landscape and rotated monitors, software H.264/AAC, selectable WASAPI input/output devices with mixing, RTMP and FLV recording. The panel has quality controls, monitor-based Auto setup, server presets and local device/path preferences. See the functional testing document for current verification and limits.
 
 ### Mac feature parity still pending
 
 | Area | Existing Mac behavior still missing from Windows |
 | --- | --- |
-| UI and language | Full common UI, Spanish/English/system language selector and translated live-panel text. The common UI remains Mac-gated in `src/main.rs`. |
+| UI and language | Full common editor UI. The live panel now reuses Spanish/English/system localization with a persisted language selector; the common editor remains Mac-gated in `src/main.rs`. |
 | Scenes and preview | Scene editor, capture preview, GPU composition, transforms/crop, transitions and multiple canvases. Windows `engine/compositor.rs` is empty; the diagnostic GPU preview is a separate path. |
-| Sources | Window and camera capture, cursor composition, rotated monitors, images, text, colors and counters. The active Windows source enum only supports Desktop/Test. |
+| Sources | Window and camera capture, cursor composition, images, text, colors and counters. The active Windows source enum only supports Desktop/Test. |
 | Encoding and recording | Hardware video encoding, GPU capture-to-encoder transport, HEVC, MP4 recording and recording indices. Windows currently uses software H.264 and FLV. |
 | Audio | Per-source gain/mute controls, meters and voice processing. Device selection and two-source mixing already work. |
 | Streaming | Multiple destinations, reconnect/resynchronization, output backlog policies and Twitch Enhanced Broadcasting/multiple qualities. Windows currently has one synchronous destination. |
 | Integrations and effects | Twitch/YouTube account login, chat, alerts, browser/media sources and background segmentation. Preset links do not implement these integrations. |
-| Configuration and delivery | Full profiles, scene/destination settings, OBS import, updater, installer and signed Windows release delivery. Windows setting.json only stores four device/path fields. |
+| Configuration and delivery | Full profiles, scene/destination settings, OBS import, updater, installer and signed Windows release delivery. Windows setting.json stores device/path preferences and language; it is not the complete Mac project/profile model. |
 
 Empty filenames are not sufficient evidence of a missing feature: Windows FLV and RTMP use the shared implementations through explicit paths in `engine/mod.rs`. Native Mac build/runtime validation remains separate and pending.
 
