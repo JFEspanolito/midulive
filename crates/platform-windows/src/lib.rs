@@ -2,6 +2,8 @@
 #![cfg(target_os = "windows")]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+pub mod private_file;
+
 use raw_window_handle::{RawWindowHandle, WindowHandle};
 use std::{marker::PhantomData, rc::Rc, sync::Arc};
 use windows::{

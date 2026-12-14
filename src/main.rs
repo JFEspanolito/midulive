@@ -9,9 +9,12 @@
 #[path = "common/i18n.rs"]
 #[macro_use]
 mod i18n;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 #[path = "common/config.rs"]
 mod config;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[path = "common/editing.rs"]
+mod editing;
 #[cfg(target_os = "macos")]
 #[path = "backend_mac/engine/mod.rs"]
 mod engine;

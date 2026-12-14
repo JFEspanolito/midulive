@@ -904,12 +904,28 @@ impl BrowserSource {
         if url.is_empty() {
             return None;
         }
-        if url.starts_with('/') || url.starts_with('~') {
+        #[cfg(target_os = "windows")]
+        let native_absolute = std::path::Path::new(url).is_absolute();
+        #[cfg(not(target_os = "windows"))]
+        let native_absolute = false;
+        if url.starts_with('/') || url.starts_with('~') || native_absolute {
             let path = if let Some(rest) = url.strip_prefix("~/") {
                 dirs::home_dir()?.join(rest).to_string_lossy().to_string()
             } else {
                 url.to_string()
             };
+            #[cfg(target_os = "windows")]
+            {
+                let path = path.replace('\\', "/");
+                return Some(if path.starts_with("//") {
+                    format!("file:{path}")
+                } else if path.starts_with('/') {
+                    format!("file://{path}")
+                } else {
+                    format!("file:///{path}")
+                });
+            }
+            #[cfg(not(target_os = "windows"))]
             return Some(format!("file://{path}"));
         }
         if url.contains("://") || url.starts_with("about:") || url.starts_with("data:") {
@@ -1840,7 +1856,11 @@ impl Config {
                     // antes una copia del archivo que no se pudo leer.
                     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
                     let backup = path.with_extension(format!("json.unreadable-{stamp}"));
-                    match std::fs::copy(&path, &backup) {
+                    #[cfg(target_os = "macos")]
+                    let copied = std::fs::copy(&path, &backup).map(|_| ());
+                    #[cfg(target_os = "windows")]
+                    let copied = platform_windows::private_file::write_atomic(&backup, &bytes);
+                    match copied {
                         Ok(_) => log::error!("No se pudo leer {} ({e}); copia en {}", path.display(), backup.display()),
                         Err(copy) => log::error!("No se pudo leer {} ({e}) ni copiarlo: {copy}", path.display()),
                     }
@@ -1996,8 +2016,6 @@ impl Config {
 
     /// Guarda sólo si ningún estado posterior (`seq` mayor) se ha guardado ya en la misma ruta.
     pub fn save_seq(&self, seq: u64) -> std::io::Result<()> {
-        use std::io::Write;
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         // Un guardado de fondo y el de salir pueden coincidir: con el mismo
         // temporal, uno truncaría el que el otro está a punto de renombrar, o un
         // clon antiguo en segundo plano pisaría uno más reciente.
@@ -2012,17 +2030,24 @@ impl Config {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let tmp = path.with_extension("json.tmp");
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
-        file.write_all(&data)?;
-        file.sync_all()?;
-        std::fs::rename(&tmp, &path)?;
+        #[cfg(target_os = "windows")]
+        platform_windows::private_file::write_atomic(&path, &data)?;
+        #[cfg(target_os = "macos")]
+        {
+            use std::io::Write;
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            let tmp = path.with_extension("json.tmp");
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&tmp)?;
+            let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+            file.write_all(&data)?;
+            file.sync_all()?;
+            std::fs::rename(&tmp, &path)?;
+        }
         latest.insert(path, seq);
         Ok(())
     }
@@ -2478,6 +2503,11 @@ mod canvas_tests {
         assert_eq!(url("http://localhost:3000"), Some("http://localhost:3000".into()));
         assert_eq!(url("/Users/yo/overlay.html"), Some("file:///Users/yo/overlay.html".into()));
         assert!(url("~/overlay.html").unwrap().starts_with("file:///"));
+        #[cfg(target_os = "windows")]
+        {
+            assert_eq!(url(r"C:\overlays\main.html"), Some("file:///C:/overlays/main.html".into()));
+            assert_eq!(url(r"\\server\overlays\main.html"), Some("file://server/overlays/main.html".into()));
+        }
     }
 
     #[test]

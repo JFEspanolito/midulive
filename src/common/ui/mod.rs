@@ -1,10 +1,10 @@
 //! Interfaz GPUI: arranque de la app, tema, recursos y utilidades compartidas.
 
 mod about;
-mod clipboard;
+pub(crate) use crate::editing::clipboard;
 mod dialogs;
 mod gpu;
-mod history;
+pub(crate) use crate::editing::history;
 mod main_view;
 mod measured;
 mod meters;
