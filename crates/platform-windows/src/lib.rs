@@ -69,10 +69,10 @@ mod audio;
 pub use audio::{
     AAC_AUDIO_SPECIFIC_CONFIG, AUDIO_SAMPLE_RATE, AacEncoder, EncodedAudio, WasapiCapture,
 };
-pub use audio::{CapturedAudio, audio_clock_ns};
+pub use audio::{AudioDeviceInfo, CapturedAudio, audio_clock_ns, audio_devices};
 mod desktop;
 mod video;
-pub use desktop::{CapturedVideo, DesktopCapture};
+pub use desktop::{CapturedVideo, DesktopCapture, DisplayInfo, desktop_displays};
 pub use video::{EncodedVideo, VideoEncoder};
 
 struct Gpu {

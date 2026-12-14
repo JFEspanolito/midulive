@@ -5,15 +5,63 @@
 use std::{collections::VecDeque, marker::PhantomData, mem::ManuallyDrop, rc::Rc};
 use windows::{
     Win32::{
+        Devices::FunctionDiscovery::PKEY_Device_FriendlyName,
         Foundation::{E_FAIL, E_INVALIDARG, RPC_E_CHANGED_MODE},
         Media::{Audio::*, MediaFoundation::*, Multimedia::WAVE_FORMAT_IEEE_FLOAT},
         System::{
             Com::*,
+            Com::StructuredStorage::{PropVariantClear, PropVariantToStringAlloc},
             Performance::{QueryPerformanceCounter, QueryPerformanceFrequency},
         },
     },
-    core::{Error, Result},
+    core::{Error, Interface, PCWSTR, PWSTR, Result},
 };
+
+#[derive(Clone, Debug)]
+pub struct AudioDeviceInfo {
+    pub id: String,
+    pub name: String,
+    pub input: bool,
+    pub is_default: bool,
+}
+
+fn take_audio_string(value: PWSTR) -> Result<String> {
+    // SAFETY: callers supply a null-terminated string allocated by a Windows
+    // endpoint/property API. The allocation is released even if UTF-16 decoding fails.
+    unsafe {
+        let result = value.to_string().map_err(|_| Error::from_hresult(E_FAIL));
+        CoTaskMemFree(Some(value.0.cast()));
+        result
+    }
+}
+
+pub fn audio_devices() -> Result<Vec<AudioDeviceInfo>> {
+    let _runtime = AudioRuntime::new(false)?;
+    // SAFETY: COM lives until after the enumerator, property stores and devices drop.
+    // Every API-allocated string and PROPVARIANT is explicitly released.
+    unsafe {
+        let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER)?;
+        let mut result = Vec::new();
+        for (flow, input) in [(eCapture, true), (eRender, false)] {
+            let default = enumerator.GetDefaultAudioEndpoint(flow, eConsole)
+                .and_then(|device| take_audio_string(device.GetId()?)).ok();
+            let devices = enumerator.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE)?;
+            for index in 0..devices.GetCount()? {
+                let device = devices.Item(index)?;
+                let id = take_audio_string(device.GetId()?)?;
+                let name = (|| -> Result<String> {
+                    let store = device.OpenPropertyStore(STGM_READ)?;
+                    let mut value = store.GetValue(&PKEY_Device_FriendlyName)?;
+                    let result = PropVariantToStringAlloc(&value).and_then(take_audio_string);
+                    let _ = PropVariantClear(&mut value);
+                    result
+                })().unwrap_or_else(|_| format!("Audio device {}", index + 1));
+                result.push(AudioDeviceInfo { is_default: default.as_ref() == Some(&id), id, name, input });
+            }
+        }
+        Ok(result)
+    }
+}
 
 pub const AUDIO_SAMPLE_RATE: u32 = 48_000;
 pub const AAC_AUDIO_SPECIFIC_CONFIG: [u8; 2] = [0x11, 0x90];
@@ -104,14 +152,26 @@ pub struct WasapiCapture {
 
 impl WasapiCapture {
     pub fn new(loopback: bool) -> Result<Self> {
+        Self::for_device(loopback, None)
+    }
+
+    pub fn for_device(loopback: bool, id: Option<&str>) -> Result<Self> {
         let runtime = AudioRuntime::new(false)?;
         // SAFETY: COM is initialized, typed interfaces own every returned reference, and the
         // format descriptor remains valid throughout initialization.
         let (capture, client) = unsafe {
             let enumerator: IMMDeviceEnumerator =
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER)?;
-            let device = enumerator
-                .GetDefaultAudioEndpoint(if loopback { eRender } else { eCapture }, eConsole)?;
+            let flow = if loopback { eRender } else { eCapture };
+            let device = if let Some(id) = id {
+                let wide: Vec<_> = id.encode_utf16().chain(Some(0)).collect();
+                enumerator.GetDevice(PCWSTR(wide.as_ptr()))?
+            } else {
+                enumerator.GetDefaultAudioEndpoint(flow, eConsole)?
+            };
+            if device.GetState()? != DEVICE_STATE_ACTIVE || device.cast::<IMMEndpoint>()?.GetDataFlow()? != flow {
+                return Err(Error::new(E_INVALIDARG, "Selected audio device is inactive or has the wrong direction"));
+            }
             let client: IAudioClient = device.Activate(CLSCTX_INPROC_SERVER, None)?;
             let format = WAVEFORMATEX {
                 wFormatTag: WAVE_FORMAT_IEEE_FLOAT as u16,
@@ -443,6 +503,20 @@ fn pcm_sample(bytes: &[u8]) -> Result<IMFSample> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "requires active Windows audio devices and microphone permissions"]
+    fn enumerates_and_opens_selected_audio_endpoints() {
+        let devices = super::audio_devices().unwrap();
+        assert!(!devices.is_empty());
+        for device in devices {
+            assert!(!device.id.is_empty() && !device.name.is_empty());
+            println!("{}: {} (default={})", if device.input { "Input" } else { "Output" }, device.name, device.is_default);
+            let mut capture = super::WasapiCapture::for_device(!device.input, Some(&device.id)).unwrap();
+            capture.poll_timed().unwrap();
+            assert!(super::WasapiCapture::for_device(device.input, Some(&device.id)).is_err());
+        }
+        assert!(super::WasapiCapture::for_device(false, Some("missing-endpoint")).is_err());
+    }
     use super::*;
 
     #[test]

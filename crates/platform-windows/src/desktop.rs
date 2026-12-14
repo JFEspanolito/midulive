@@ -7,10 +7,77 @@ use windows::{
             Direct3D::*,
             Direct3D11::*,
             Dxgi::{Common::*, *},
+            Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW},
         },
     },
-    core::{Error, Interface, Result},
+    core::{Error, Interface, PCWSTR, Result},
 };
+
+/// Attached desktop output, identified by its Windows display device name.
+#[derive(Clone, Debug)]
+pub struct DisplayInfo {
+    pub device_name: String,
+    pub width: u32,
+    pub height: u32,
+    pub refresh_hz: u32,
+    pub primary: bool,
+    pub rotated: bool,
+}
+
+fn desktop_outputs() -> Result<Vec<(IDXGIAdapter1, IDXGIOutput, DisplayInfo)>> {
+    let mut outputs = Vec::new();
+    // SAFETY: DXGI enumeration owns its COM references; GDI receives a live, terminated
+    // device name and an initialized, correctly sized DEVMODEW output structure.
+    unsafe {
+        let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
+        for adapter_index in 0..64 {
+            let adapter = match factory.EnumAdapters1(adapter_index) {
+                Ok(adapter) => adapter,
+                Err(error) if error.code() == DXGI_ERROR_NOT_FOUND => break,
+                Err(error) => return Err(error),
+            };
+            for output_index in 0..64 {
+                let output = match adapter.EnumOutputs(output_index) {
+                    Ok(output) => output,
+                    Err(error) if error.code() == DXGI_ERROR_NOT_FOUND => break,
+                    Err(error) => return Err(error),
+                };
+                let desc = output.GetDesc()?;
+                if !desc.AttachedToDesktop.as_bool() { continue; }
+                let rect = desc.DesktopCoordinates;
+                let mut mode = DEVMODEW {
+                    dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+                    ..Default::default()
+                };
+                let refresh_hz = if EnumDisplaySettingsW(PCWSTR(desc.DeviceName.as_ptr()), ENUM_CURRENT_SETTINGS, &mut mode).as_bool() {
+                    mode.dmDisplayFrequency
+                } else { 0 };
+                let len = desc.DeviceName.iter().position(|&c| c == 0).unwrap_or(desc.DeviceName.len());
+                let display = DisplayInfo {
+                    device_name: String::from_utf16_lossy(&desc.DeviceName[..len]),
+                    width: (rect.right - rect.left).max(0) as u32,
+                    height: (rect.bottom - rect.top).max(0) as u32,
+                    refresh_hz,
+                    primary: rect.left <= 0 && rect.top <= 0 && rect.right > 0 && rect.bottom > 0,
+                    rotated: desc.Rotation != DXGI_MODE_ROTATION_IDENTITY,
+                };
+                outputs.push((adapter.clone(), output, display));
+            }
+        }
+    }
+    Ok(outputs)
+}
+
+pub fn desktop_displays() -> Result<Vec<DisplayInfo>> {
+    Ok(desktop_outputs()?.into_iter().map(|(_, _, display)| display).collect())
+}
+
+fn select_display(displays: &[DisplayInfo], name: Option<&str>) -> Result<usize> {
+    displays.iter().position(|display| match name {
+        Some(name) => display.device_name == name,
+        None => display.primary,
+    }).ok_or_else(|| Error::new(E_FAIL, "Selected desktop display is unavailable"))
+}
 
 /// Owned, tightly packed BGRA8 pixels. No native mapped pointer escapes its owner.
 pub struct CapturedVideo {
@@ -29,6 +96,7 @@ pub struct DesktopCapture {
     device: ID3D11Device,
     width: u32,
     height: u32,
+    device_name: String,
     _thread: PhantomData<Rc<()>>,
 }
 
@@ -42,43 +110,19 @@ impl Drop for AcquiredFrame {
 
 impl DesktopCapture {
     pub fn new() -> Result<Self> {
+        Self::for_display(None)
+    }
+
+    pub fn for_display(device_name: Option<&str>) -> Result<Self> {
+        let mut outputs = desktop_outputs()?;
+        let displays: Vec<_> = outputs.iter().map(|(_, _, display)| display.clone()).collect();
+        let index = select_display(&displays, device_name)?;
+        let (adapter, output, display) = outputs.swap_remove(index);
+        if display.rotated {
+            return Err(Error::new(E_INVALIDARG, "Rotated displays are not supported yet"));
+        }
         // SAFETY: read-only factory/adapter/output enumeration; no raw application pointers.
         unsafe {
-            let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
-            let mut selected = None;
-            'adapters: for adapter_index in 0..64 {
-                let adapter = match factory.EnumAdapters1(adapter_index) {
-                    Ok(adapter) => adapter,
-                    Err(error) if error.code() == DXGI_ERROR_NOT_FOUND => break,
-                    Err(error) => return Err(error),
-                };
-                for output_index in 0..64 {
-                    let output = match adapter.EnumOutputs(output_index) {
-                        Ok(output) => output,
-                        Err(error) if error.code() == DXGI_ERROR_NOT_FOUND => break,
-                        Err(error) => return Err(error),
-                    };
-                    let desc = output.GetDesc()?;
-                    let rect = desc.DesktopCoordinates;
-                    if desc.AttachedToDesktop.as_bool()
-                        && rect.left <= 0
-                        && rect.top <= 0
-                        && rect.right > 0
-                        && rect.bottom > 0
-                    {
-                        if desc.Rotation != DXGI_MODE_ROTATION_IDENTITY {
-                            return Err(Error::new(
-                                E_INVALIDARG,
-                                "Rotated primary displays are not supported yet",
-                            ));
-                        }
-                        selected = Some((adapter, output));
-                        break 'adapters;
-                    }
-                }
-            }
-            let (adapter, output) = selected
-                .ok_or_else(|| Error::new(E_FAIL, "No primary desktop output is available"))?;
             let mut device = None;
             let mut context = None;
             D3D11CreateDevice(
@@ -105,6 +149,7 @@ impl DesktopCapture {
             Ok(Self {
                 width: desc.ModeDesc.Width,
                 height: desc.ModeDesc.Height,
+                device_name: display.device_name,
                 duplication,
                 staging: None,
                 context,
@@ -132,7 +177,7 @@ impl DesktopCapture {
             Err(error) if error.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(None),
             Err(error) if error.code() == DXGI_ERROR_ACCESS_LOST => {
                 // Rebuild only after the failed acquisition, so no outstanding frame is released twice.
-                *self = Self::new()?;
+                *self = Self::for_display(Some(&self.device_name))?;
                 return Ok(None);
             }
             Err(error) => return Err(error),
@@ -211,6 +256,44 @@ impl DesktopCapture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selects_primary_or_explicit_monitor_without_fallback() {
+        let displays: Vec<_> = (0..3).map(|i| DisplayInfo {
+            device_name: format!("DISPLAY{i}"),
+            width: 2560, height: 1440, refresh_hz: 60, primary: i == 1,
+            rotated: false,
+        }).collect();
+        assert_eq!(select_display(&displays, None).unwrap(), 1);
+        assert_eq!(select_display(&displays, Some("DISPLAY2")).unwrap(), 2);
+        assert!(select_display(&displays, Some("missing")).is_err());
+        assert!(select_display(&[], None).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires an unlocked interactive desktop with attached displays"]
+    fn captures_each_attached_monitor() {
+        let displays = desktop_displays().unwrap();
+        assert!(!displays.is_empty());
+        for display in &displays {
+            println!("Detected {}: {}x{}, {} Hz, primary={}, rotated={}", display.device_name, display.width, display.height, display.refresh_hz, display.primary, display.rotated);
+        }
+        for display in displays.into_iter().filter(|d| !d.rotated) {
+            let mut capture = DesktopCapture::for_display(Some(&display.device_name)).unwrap();
+            assert_eq!(capture.dimensions(), (display.width, display.height));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            loop {
+                if let Some(frame) = capture.capture().unwrap() {
+                    assert_eq!((frame.width, frame.height), (display.width, display.height));
+                    assert_eq!(frame.bgra.len(), frame.stride * frame.height as usize);
+                    println!("Captured {}: {}x{} at {} Hz", display.device_name, frame.width, frame.height, display.refresh_hz);
+                    break;
+                }
+                assert!(std::time::Instant::now() < deadline, "no frame for selected monitor");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+    }
 
     #[test]
     #[ignore = "requires an unlocked interactive primary desktop; exercised by the live self-test"]

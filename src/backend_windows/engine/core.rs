@@ -1,6 +1,6 @@
 //! A single-owner capture/codec session. Native COM objects never cross threads.
 use super::{
-    audio::{AacEncoder, WasapiCapture},
+    audio::{AacEncoder, AudioMixer, WasapiCapture},
     devices::DesktopCapture,
     video_encoder::{EncodedVideo, VideoEncoder},
 };
@@ -26,6 +26,7 @@ pub enum AudioSource {
     System,
     Microphone,
     Silence,
+    Devices,
 }
 
 #[derive(Clone)]
@@ -33,8 +34,12 @@ pub struct SessionOptions {
     pub width: u32,
     pub height: u32,
     pub fps: u32,
+    pub video_bitrate: u32,
+    pub display_device: Option<String>,
     pub source: Source,
     pub audio: AudioSource,
+    pub input_device: Option<String>,
+    pub output_device: Option<String>,
     pub server: Option<String>,
     // Intentionally no Debug implementation: credentials must never appear in diagnostics.
     pub key: String,
@@ -47,8 +52,12 @@ impl Default for SessionOptions {
             width: 1280,
             height: 720,
             fps: 30,
+            video_bitrate: 4_000_000,
+            display_device: None,
             source: Source::Desktop,
             audio: AudioSource::System,
+            input_device: None,
+            output_device: None,
             server: None,
             key: String::new(),
             recording: None,
@@ -60,13 +69,14 @@ impl SessionOptions {
     pub fn validate(&self) -> Result<()> {
         ensure!(
             self.width >= 320
-                && self.width <= 1920
+                && self.width <= 3840
                 && self.height >= 180
-                && self.height <= 1080
+                && self.height <= 2160
                 && self.width % 2 == 0
                 && self.height % 2 == 0,
-            "Size must be even and within 320x180 through 1920x1080"
+            "Size must be even and within 320x180 through 3840x2160"
         );
+        ensure!((64_000..=50_000_000).contains(&self.video_bitrate), "Video bitrate must be within 64000-50000000 bits per second");
         ensure!(matches!(self.fps, 15 | 30 | 60), "FPS must be 15, 30 or 60");
         ensure!(
             self.seconds.is_none_or(|n| (1..=86400).contains(&n)),
@@ -185,20 +195,29 @@ fn run_session(
     status: &Mutex<SessionStatus>,
 ) -> Result<()> {
     let mut capture = if options.source == Source::Desktop {
-        Some(DesktopCapture::new().context("Desktop capture unavailable")?)
+        Some(DesktopCapture::for_display(options.display_device.as_deref()).context("Desktop capture unavailable")?)
     } else {
         None
     };
-    let mut encoder = VideoEncoder::new(options.width, options.height, options.fps, 4_000_000)
+    let mut encoder = VideoEncoder::new(options.width, options.height, options.fps, options.video_bitrate)
         .context("H.264 encoder unavailable")?;
     let mut aac = AacEncoder::new(128_000).context("AAC encoder unavailable")?;
     let mut audio = match options.audio {
-        AudioSource::Silence => None,
+        AudioSource::Silence | AudioSource::Devices => None,
         AudioSource::System => Some(WasapiCapture::new(true).context("System audio unavailable")?),
         AudioSource::Microphone => {
             Some(WasapiCapture::new(false).context("Microphone unavailable")?)
         }
     };
+    let mut devices = [None, None];
+    if options.audio == AudioSource::Devices {
+        if let Some(id) = &options.input_device {
+            devices[0] = Some(WasapiCapture::for_device(false, Some(id)).context("Selected input unavailable")?);
+        }
+        if let Some(id) = &options.output_device {
+            devices[1] = Some(WasapiCapture::for_device(true, Some(id)).context("Selected output unavailable")?);
+        }
+    }
     let mut output = Output::open(
         options.recording.as_deref(),
         options.server.as_deref(),
@@ -214,6 +233,7 @@ fn run_session(
     }))?;
     output.write(&flv::audio_sequence_header())?;
     let audio_origin_ns = platform_windows::audio_clock_ns()?;
+    let mut mixer = AudioMixer::new(audio_origin_ns);
     let origin = Instant::now();
     let mut next_tick = 0u64;
     let mut samples = 0u64;
@@ -291,6 +311,15 @@ fn run_session(
                     )?;
                 }
             }
+            for (source, device) in devices.iter_mut().enumerate() {
+                if let Some(device) = device {
+                    for packet in device.poll_timed()? {
+                        ensure!(!packet.timestamp_error, "Audio device returned an invalid timestamp; restart capture");
+                        ensure!(packet.qpc_ns <= platform_windows::audio_clock_ns()?.saturating_add(100_000_000), "Audio timestamp is ahead of the session clock");
+                        mixer.push(source, packet.qpc_ns, &packet.samples)?;
+                    }
+                }
+            }
             // Inactive loopback endpoints may emit no packets. Keep a short grace window
             // for late packets; QPC placement trims overlaps when capture resumes.
             let target = (origin.elapsed().as_nanos() * 48000 / 1_000_000_000) as u64;
@@ -299,13 +328,21 @@ fn run_session(
             } else {
                 target.saturating_sub(2400)
             };
-            fill_silence(target, &mut samples, &mut aac, &mut output, status)?;
+            if options.audio == AudioSource::Devices {
+                write_mix(target, &mut mixer, &mut samples, &mut aac, &mut output, status)?;
+            } else {
+                fill_silence(target, &mut samples, &mut aac, &mut output, status)?;
+            }
             status.lock().unwrap_or_else(|p| p.into_inner()).elapsed_ms =
                 elapsed.as_millis() as u64;
             thread::sleep(Duration::from_millis(2));
         }
         let target = (origin.elapsed().as_nanos() * 48000 / 1_000_000_000) as u64;
-        fill_silence(target, &mut samples, &mut aac, &mut output, status)?;
+        if options.audio == AudioSource::Devices {
+            write_mix(target, &mut mixer, &mut samples, &mut aac, &mut output, status)?;
+        } else {
+            fill_silence(target, &mut samples, &mut aac, &mut output, status)?;
+        }
         let tail = encoder.finish()?;
         write_video(&mut output, &encoder, tail, &mut video_header, status)?;
         for packet in aac.finish()? {
@@ -359,6 +396,20 @@ fn write_pcm(
             .audio_packets += 1;
     }
     *samples += pcm.len() as u64 / 2;
+    Ok(())
+}
+fn write_mix(
+    target: u64,
+    mixer: &mut AudioMixer,
+    samples: &mut u64,
+    aac: &mut AacEncoder,
+    output: &mut Output,
+    status: &Mutex<SessionStatus>,
+) -> Result<()> {
+    while *samples < target {
+        let pcm = mixer.take((target - *samples).min(4800) as usize);
+        write_pcm(&pcm, samples, aac, output, status)?;
+    }
     Ok(())
 }
 fn fill_silence(
@@ -417,6 +468,24 @@ fn write_video(
 mod tests {
     use super::*;
     #[test]
+    fn selectable_quality_accepts_native_resolution_and_validates_bitrate() {
+        let mut options = SessionOptions {
+            width: 2560,
+            height: 1440,
+            video_bitrate: 12_000_000,
+            server: Some("rtmp://localhost/live".into()),
+            key: "secret".into(),
+            ..Default::default()
+        };
+        assert!(options.validate().is_ok());
+        for bitrate in [0, 63_999, 50_000_001] {
+            options.video_bitrate = bitrate;
+            assert!(options.validate().is_err());
+        }
+        let defaults = SessionOptions::default();
+        assert_eq!((defaults.width, defaults.height, defaults.fps, defaults.video_bitrate), (1280, 720, 30, 4_000_000));
+    }
+    #[test]
     fn stop_joins_the_owner_and_flushes_native_codec_output() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("stopped.flv");
@@ -465,6 +534,27 @@ mod tests {
             audio_alignment(1_000_000_000, 990_000_000, 480, 960),
             (0, 480)
         );
+    }
+    #[test]
+    fn selected_devices_off_still_finishes_a_recording_with_aac() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("devices-off.flv");
+        let options = SessionOptions {
+            width: 320,
+            height: 180,
+            source: Source::Test,
+            audio: AudioSource::Devices,
+            recording: Some(path.clone()),
+            seconds: Some(1),
+            ..Default::default()
+        };
+        let mut session = Session::start(options).unwrap();
+        session.join();
+        let state = session.status();
+        assert!(state.error.is_none(), "{:?}", state.error);
+        assert!(state.video_frames > 0 && state.audio_packets > 0);
+        let bytes = std::fs::read(path).unwrap();
+        assert_eq!(&bytes[..3], b"FLV");
     }
     #[test]
     fn rejects_invalid_options_before_starting_devices_or_creating_files() {
