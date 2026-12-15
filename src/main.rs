@@ -12,15 +12,13 @@ mod i18n;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 #[path = "common/stream_platform.rs"]
 mod stream_platform;
-// The full editor model also backs the Windows parity tests.
-#[cfg(any(target_os = "macos", all(target_os = "windows", test)))]
-#[cfg_attr(
-    all(target_os = "windows", test),
-    expect(dead_code, reason = "Parity tests load the editor model without the macOS UI and output consumers")
-)]
+// The full editor model is shared across macOS and Windows.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 #[path = "common/config.rs"]
 mod config;
-#[cfg(any(target_os = "macos", all(target_os = "windows", test)))]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 #[path = "common/editing.rs"]
 mod editing;
 #[cfg(target_os = "macos")]
