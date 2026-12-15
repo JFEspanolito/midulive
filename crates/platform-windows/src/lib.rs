@@ -78,9 +78,11 @@ pub use audio::{
 pub use audio::{AudioDeviceInfo, CapturedAudio, audio_clock_ns, audio_devices};
 mod desktop;
 mod gpu_processor;
+mod mp4;
 mod video;
 pub use desktop::{CapturedVideo, DesktopCapture, DisplayInfo, GpuBgraFrame, desktop_displays};
 pub use gpu_processor::{GpuNv12Frame, GpuVideoProcessor};
+pub use mp4::Mp4Writer;
 pub use video::{EncodedVideo, VideoEncoder, VideoEncoderInfo, available_video_encoders};
 
 struct Gpu {
