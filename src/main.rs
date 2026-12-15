@@ -29,7 +29,8 @@ mod engine;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 #[path = "common/logging.rs"]
 mod logging;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 #[path = "common/oauth.rs"]
 mod oauth;
 #[cfg(target_os = "macos")]
@@ -38,13 +39,15 @@ mod obs_import;
 #[cfg(target_os = "macos")]
 #[path = "backend_mac/selftest.rs"]
 mod selftest;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 #[path = "common/twitch/mod.rs"]
 mod twitch;
 #[cfg(target_os = "macos")]
 #[path = "backend_mac/update.rs"]
 mod update;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 #[path = "common/youtube/mod.rs"]
 mod youtube;
 #[cfg(target_os = "macos")]
@@ -54,6 +57,8 @@ mod ui;
 #[cfg(target_os = "windows")]
 #[path = "backend_windows/engine/mod.rs"]
 mod windows_engine;
+#[cfg(target_os = "windows")]
+use windows_engine as engine;
 #[cfg(target_os = "windows")]
 #[path = "backend_windows/performance.rs"]
 mod windows_performance;
