@@ -66,6 +66,10 @@ mod windows_bootstrap;
 #[cfg(target_os = "windows")]
 #[path = "backend_windows/live.rs"]
 mod windows_live;
+#[cfg(target_os = "windows")]
+#[cfg_attr(target_os = "windows", allow(dead_code))]
+#[path = "backend_windows/update.rs"]
+mod windows_update;
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn main() {
