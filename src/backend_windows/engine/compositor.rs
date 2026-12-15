@@ -1,4 +1,6 @@
 //! Pure CPU scene foundation; no capture, rasterization, effects, or GPU ownership.
+pub mod chat_feed;
+pub mod twitch_alerts;
 use crate::config::{Canvas, Mask, Scene, Source, SourceKind, contain};
 use anyhow::{Result, ensure};
 use platform_windows::CapturedVideo;
