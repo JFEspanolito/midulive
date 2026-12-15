@@ -1,7 +1,7 @@
 //! A single-owner capture/codec session. Native COM objects never cross threads.
 use super::{
     audio::{AacEncoder, AudioControls, AudioMixer, WasapiCapture},
-    devices::DesktopCapture,
+    devices::{CameraCapture, DesktopCapture, WindowCapture, WindowInfo},
     video_encoder::{EncodedVideo, GpuNv12Frame, GpuVideoProcessor, VideoEncoder},
 };
 use super::{flv, output::Output};
@@ -20,6 +20,8 @@ use std::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     Desktop,
+    Window,
+    Camera,
     Test,
     Blank,
 }
@@ -38,6 +40,8 @@ pub struct SessionOptions {
     pub fps: u32,
     pub video_bitrate: u32,
     pub display_device: Option<String>,
+    pub window_target: Option<WindowInfo>,
+    pub camera_device: Option<String>,
     pub source: Source,
     pub audio: AudioSource,
     pub input_device: Option<String>,
@@ -57,6 +61,8 @@ impl Default for SessionOptions {
             fps: 30,
             video_bitrate: 4_000_000,
             display_device: None,
+            window_target: None,
+            camera_device: None,
             source: Source::Desktop,
             audio: AudioSource::System,
             input_device: None,
@@ -238,6 +244,20 @@ fn run_session(
     } else {
         None
     };
+    let mut window_capture = if options.source == Source::Window {
+        let target = options
+            .window_target
+            .as_ref()
+            .context("Window source requires a target window")?;
+        Some(WindowCapture::new(target).context("Window capture unavailable")?)
+    } else {
+        None
+    };
+    let mut camera_capture = if options.source == Source::Camera {
+        Some(CameraCapture::open(options.camera_device.as_deref()).context("Camera capture unavailable")?)
+    } else {
+        None
+    };
     let mut encoder = VideoEncoder::new_with_capture(
         options.width,
         options.height,
@@ -343,6 +363,28 @@ fn run_session(
                             .transpose()?
                             .unwrap_or_default()
                     }
+                } else if let Some(win) = &mut window_capture {
+                    if let Some(frame) = win.capture()? {
+                        let frame = Arc::new(frame);
+                        if let Some(preview) = preview { preview.publish(frame.clone()); }
+                        latest_desktop = Some(frame);
+                    }
+                    latest_desktop
+                        .as_ref()
+                        .map(|frame| encoder.encode_frame(frame, pts_ns))
+                        .transpose()?
+                        .unwrap_or_default()
+                } else if let Some(cam) = &mut camera_capture {
+                    if let Some(frame) = cam.capture()? {
+                        let frame = Arc::new(frame);
+                        if let Some(preview) = preview { preview.publish(frame.clone()); }
+                        latest_desktop = Some(frame);
+                    }
+                    latest_desktop
+                        .as_ref()
+                        .map(|frame| encoder.encode_frame(frame, pts_ns))
+                        .transpose()?
+                        .unwrap_or_default()
                 } else {
                     // Moving bars make frozen/incorrect timestamps visible in decoded test media.
                     if options.source == Source::Test {
