@@ -3,6 +3,8 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod private_file;
+mod window;
+pub use window::{WindowCapture, WindowInfo, capture_windows};
 
 use raw_window_handle::{RawWindowHandle, WindowHandle};
 use std::{marker::PhantomData, rc::Rc, sync::Arc};

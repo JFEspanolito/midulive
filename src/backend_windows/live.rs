@@ -193,8 +193,7 @@ struct LivePanel {
     quality: SessionOptions,
     audio_devices: Vec<platform_windows::AudioDeviceInfo>,
     displays: Vec<platform_windows::DisplayInfo>,
-    session: Option<Session>,
-    output_mode: Option<output::OutputMode>,
+    outputs: output::Outputs<Session>,
     message: PanelMessage,
     language: Language,
     settings_path: Option<std::path::PathBuf>,
@@ -217,20 +216,20 @@ impl LivePanel {
                     .await;
                 if this
                     .update(cx, |this, cx| {
-                        if let Some(session) = &mut this.session {
+                        if let Some(session) = this.outputs.session() {
                             let state = session.status();
                             (this.audio_peaks, this.mix_peak) = session.take_audio_peaks();
                             this.message = if let Some(error) = state.error {
                                 PanelMessage::Stopped(error)
+                            } else if state.running && this.outputs.stopping() {
+                                PanelMessage::Stopping
                             } else if state.running {
                                 PanelMessage::Running(state.elapsed_ms, state.video_frames, state.audio_packets)
                             } else {
                                 PanelMessage::Finished(state.video_frames, state.audio_packets)
                             };
                             if !state.running {
-                                session.join();
-                                this.session = None;
-                                this.output_mode = None;
+                                this.outputs.finish(Session::join);
                             }
                             cx.notify();
                         }
@@ -281,7 +280,10 @@ impl LivePanel {
             .default_value(saved.recording_path)
             .placeholder(tr("C:\\Videos\\new-recording.flv (opcional al transmitir)", "C:\\Videos\\new-recording.flv (optional when streaming)")));
         cx.subscribe_in(&recording, window, |this, _, event: &InputEvent, _, cx| {
-            if matches!(event, InputEvent::Change) { this.save_settings(cx); }
+            if matches!(event, InputEvent::Change) {
+                this.outputs.invalidate_picker();
+                this.save_settings(cx);
+            }
         }).detach();
         let audio_sliders = std::array::from_fn(|source| {
             let slider = cx.new(|_| SliderState::new().min(0.).max(2.).step(0.01).default_value(quality.audio_controls.sources[source].gain));
@@ -308,8 +310,7 @@ impl LivePanel {
             quality,
             audio_devices,
             displays,
-            session: None,
-            output_mode: None,
+            outputs: output::Outputs::default(),
             message,
             settings_path,
             audio_sliders,
@@ -342,7 +343,7 @@ impl LivePanel {
         cx.notify();
     }
     fn refresh_preview(&mut self, cx: &mut Context<Self>) {
-        let running = self.session.as_ref().is_some_and(|session| session.status().running);
+        let running = self.outputs.session().is_some();
         if !running {
             let key = (self.editor.capture(), self.quality.display_device.clone(), self.quality.width, self.quality.height);
             if self.preview_key.as_ref() != Some(&key) {
@@ -363,7 +364,7 @@ impl LivePanel {
             }
         }
         let snapshot = if running {
-            self.session.as_ref().and_then(|session| session.preview_snapshot(self.preview_generation))
+            self.outputs.session().and_then(|session| session.preview_snapshot(self.preview_generation))
         } else {
             self.preview.as_ref().and_then(|preview| preview.snapshot(self.preview_generation))
         };
@@ -380,7 +381,7 @@ impl LivePanel {
     }
     fn update_audio_controls(&mut self, controls: AudioControls, persist: bool, cx: &mut Context<Self>) {
         let result = controls.validate().and_then(|_| {
-            self.session.as_ref().map_or(Ok(()), |session| session.set_audio_controls(controls))
+            self.outputs.session().map_or(Ok(()), |session| session.set_audio_controls(controls))
         });
         if let Err(error) = result {
             self.message = PanelMessage::AudioError(error.to_string());
@@ -428,9 +429,9 @@ impl LivePanel {
 }
 impl Render for LivePanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let status = self.session.as_ref().map(Session::status);
-        let running = status.as_ref().is_some_and(|s| s.running);
-        let badge = status.filter(|s| s.running).zip(self.output_mode)
+        let status = self.outputs.session().map(Session::status);
+        let running = status.is_some();
+        let badge = status.filter(|s| s.running).zip(self.outputs.mode())
             .map(|(s, mode)| mode.badge(s.elapsed_ms / 1000));
         let viewport = window.viewport_size();
         let layout = layout::Layout::new(viewport.width.into(), viewport.height.into());
@@ -631,7 +632,7 @@ impl Render for LivePanel {
             .child(div().flex_1().min_w_0().overflow_x_scrollbar()
                 .child(div().whitespace_nowrap().child(self.message.text())))
             .when(running, |el| el.child(Button::new("status-stop")
-                .label(tr("Detener", "Stop")).danger().h(px(24.))
+                .label(tr("Detener", "Stop")).danger().h(px(24.)).disabled(self.outputs.stopping())
                 .on_click(cx.listener(|this, _, _, cx| this.stop_output(cx)))));
         div().size_full().flex().flex_col().bg(palette::stage()).text_color(rgb(0xe6e8ee))
             .child(header)

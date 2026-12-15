@@ -1,5 +1,6 @@
 //! Windows engine foundations. Acquisition and streaming are not connected yet.
 pub mod capture;
+pub mod compositor;
 pub mod core;
 #[path = "../../common/engine/flv.rs"]
 pub mod flv;

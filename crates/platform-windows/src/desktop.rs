@@ -87,7 +87,7 @@ pub struct CapturedVideo {
     pub bgra: Vec<u8>,
 }
 
-fn desktop_pixels(
+pub(crate) fn desktop_pixels(
     source: &[u8], width: u32, height: u32, pitch: usize, rotation: DXGI_MODE_ROTATION,
 ) -> Result<CapturedVideo> {
     let source_len = mapped_pixel_len(width, height, pitch)?;
@@ -124,7 +124,7 @@ fn desktop_pixels(
     Ok(CapturedVideo { width: out_width, height: out_height, stride, bgra })
 }
 
-fn mapped_pixel_len(width: u32, height: u32, pitch: usize) -> Result<usize> {
+pub(crate) fn mapped_pixel_len(width: u32, height: u32, pitch: usize) -> Result<usize> {
     if width == 0 || height == 0 || width > 16384 || height > 16384 || pitch < width as usize * 4 {
         return Err(Error::from_hresult(E_INVALIDARG));
     }

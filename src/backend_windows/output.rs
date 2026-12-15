@@ -28,9 +28,91 @@ impl OutputMode {
     }
 }
 
+struct Active<T> {
+    session: T,
+    mode: OutputMode,
+    stopping: bool,
+}
+
+// GPUI serializes these transitions on the UI thread. Keep ownership until join,
+// even when the worker has already published its final status.
+pub(super) struct Outputs<T> {
+    active: Option<Active<T>>,
+    picker_revision: u64,
+}
+
+impl<T> Default for Outputs<T> {
+    fn default() -> Self {
+        Self {
+            active: None,
+            picker_revision: 0,
+        }
+    }
+}
+
+impl<T> Outputs<T> {
+    pub(super) fn session(&self) -> Option<&T> {
+        self.active.as_ref().map(|active| &active.session)
+    }
+
+    pub(super) fn mode(&self) -> Option<OutputMode> {
+        self.active.as_ref().map(|active| active.mode)
+    }
+
+    pub(super) fn stopping(&self) -> bool {
+        self.active.as_ref().is_some_and(|active| active.stopping)
+    }
+
+    fn start(&mut self, mode: OutputMode, launch: impl FnOnce() -> Result<T>) -> Result<bool> {
+        if self.active.is_some() {
+            return Ok(false);
+        }
+        self.invalidate_picker();
+        self.active = Some(Active {
+            session: launch()?,
+            mode,
+            stopping: false,
+        });
+        Ok(true)
+    }
+
+    fn request_stop(&mut self) -> Option<&T> {
+        let active = self.active.as_mut().filter(|active| !active.stopping)?;
+        active.stopping = true;
+        Some(&active.session)
+    }
+
+    pub(super) fn finish(&mut self, join: impl FnOnce(&mut T)) {
+        if let Some(active) = &mut self.active {
+            join(&mut active.session);
+            self.active = None;
+        }
+    }
+
+    pub(super) fn invalidate_picker(&mut self) {
+        self.picker_revision = self.picker_revision.wrapping_add(1);
+    }
+
+    fn open_picker(&mut self) -> Option<u64> {
+        if self.active.is_some() {
+            return None;
+        }
+        self.invalidate_picker();
+        Some(self.picker_revision)
+    }
+
+    fn accept_path(&mut self, revision: u64) -> bool {
+        if self.active.is_some() || revision != self.picker_revision {
+            return false;
+        }
+        self.invalidate_picker();
+        true
+    }
+}
+
 impl LivePanel {
     pub(super) fn stop_output(&mut self, cx: &mut Context<Self>) {
-        if let Some(session) = &self.session {
+        if let Some(session) = self.outputs.request_stop() {
             session.request_stop();
             self.message = PanelMessage::Stopping;
             cx.notify();
@@ -84,7 +166,10 @@ impl LivePanel {
             .label(tr("Elegir archivo", "Choose file"))
             .flex_none()
             .disabled(running)
-            .on_click(cx.listener(|_, _, window, cx| {
+            .on_click(cx.listener(|this, _, window, cx| {
+                let Some(ticket) = this.outputs.open_picker() else {
+                    return;
+                };
                 let directory = dirs::video_dir()
                     .or_else(dirs::home_dir)
                     .unwrap_or_default();
@@ -94,7 +179,7 @@ impl LivePanel {
                         return;
                     };
                     this.update_in(cx, |this, window, cx| {
-                        if this.session.as_ref().is_some_and(|s| s.status().running) {
+                        if !this.outputs.accept_path(ticket) {
                             return;
                         }
                         this.recording.update(cx, |input, cx| {
@@ -187,7 +272,7 @@ impl LivePanel {
         let stop = Button::new("stop-live")
             .w_full()
             .label(tr("Detener", "Stop"))
-            .disabled(!running)
+            .disabled(!running || self.outputs.stopping())
             .on_click(cx.listener(|this, _, _, cx| this.stop_output(cx)));
 
         let controls = div()
@@ -234,17 +319,16 @@ impl LivePanel {
             ..self.quality.clone()
         };
 
-        // Release the standalone duplication owner before the session takes capture.
-        self.preview = None;
-        self.preview_key = None;
-        self.preview_generation = 0;
-        self.preview_error = None;
-        match Session::start_with_preview(options) {
-            Ok(session) => {
-                self.output_mode = Some(mode);
-                self.session = Some(session);
-                self.message = PanelMessage::Starting;
-            }
+        match self.outputs.start(mode, || {
+            // Only an accepted launch may release the standalone capture owner.
+            self.preview = None;
+            self.preview_key = None;
+            self.preview_generation = 0;
+            self.preview_error = None;
+            Session::start_with_preview(options)
+        }) {
+            Ok(true) => self.message = PanelMessage::Starting,
+            Ok(false) => return,
             Err(error) => self.message = PanelMessage::Stopped(error.to_string()),
         }
         cx.notify();
@@ -253,7 +337,66 @@ impl LivePanel {
 
 #[cfg(test)]
 mod tests {
-    use super::OutputMode;
+    use super::{OutputMode, Outputs};
+
+    #[test]
+    fn duplicate_start_is_rejected_until_the_stopped_worker_is_joined() {
+        let mut outputs = Outputs::default();
+        assert!(outputs.start(OutputMode::Record, || Ok(42)).unwrap());
+        assert!(
+            !outputs
+                .start(OutputMode::Both, || panic!("duplicate start"))
+                .unwrap()
+        );
+        assert_eq!(outputs.request_stop(), Some(&42));
+        assert!(outputs.request_stop().is_none());
+        assert!(
+            !outputs
+                .start(OutputMode::Stream, || panic!("still stopping"))
+                .unwrap()
+        );
+        assert!(outputs.stopping());
+        let mut joined = false;
+        outputs.finish(|session| {
+            assert_eq!(*session, 42);
+            joined = true;
+        });
+        assert!(joined);
+        assert!(!outputs.stopping());
+        assert!(outputs.start(OutputMode::Stream, || Ok(7)).unwrap());
+    }
+
+    #[test]
+    fn failed_start_allows_retry_and_invalidates_pending_path() {
+        let mut outputs = Outputs::default();
+        let ticket = outputs.open_picker().unwrap();
+        assert!(
+            outputs
+                .start(OutputMode::Record, || anyhow::bail!("failed"))
+                .is_err()
+        );
+        assert!(!outputs.accept_path(ticket));
+        assert!(outputs.start(OutputMode::Record, || Ok(())).unwrap());
+    }
+
+    #[test]
+    fn picker_cannot_overwrite_a_newer_choice_edit_or_completed_session() {
+        let mut outputs = Outputs::default();
+        let first = outputs.open_picker().unwrap();
+        let second = outputs.open_picker().unwrap();
+        assert!(!outputs.accept_path(first));
+        assert!(outputs.accept_path(second));
+        assert!(!outputs.accept_path(second));
+        let before_edit = outputs.open_picker().unwrap();
+        outputs.invalidate_picker();
+        assert!(!outputs.accept_path(before_edit));
+        let before_session = outputs.open_picker().unwrap();
+        outputs.start(OutputMode::Both, || Ok(())).unwrap();
+        assert!(outputs.open_picker().is_none());
+        outputs.finish(|_| {});
+        assert!(!outputs.accept_path(before_session));
+    }
+
     #[test]
     fn recording_badge_displays_elapsed_time() {
         assert_eq!(OutputMode::Record.badge(3662), "REC  01:01:02");
