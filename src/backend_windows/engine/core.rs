@@ -2,7 +2,7 @@
 use super::{
     audio::{AacEncoder, AudioControls, AudioMixer, WasapiCapture},
     devices::DesktopCapture,
-    video_encoder::{EncodedVideo, VideoEncoder},
+    video_encoder::{EncodedVideo, GpuNv12Frame, GpuVideoProcessor, VideoEncoder},
 };
 use super::{flv, output::Output};
 use super::preview::{PreviewSlot, fill_test_pattern};
@@ -238,8 +238,26 @@ fn run_session(
     } else {
         None
     };
-    let mut encoder = VideoEncoder::new(options.width, options.height, options.fps, options.video_bitrate)
-        .context("H.264 encoder unavailable")?;
+    let mut encoder = VideoEncoder::new_with_capture(
+        options.width,
+        options.height,
+        options.fps,
+        options.video_bitrate,
+        capture.as_ref(),
+    )
+    .context("H.264 encoder unavailable")?;
+    log::info!(
+        "Windows video encoder: {} (hardware={})",
+        encoder.encoder_name(),
+        encoder.is_hardware()
+    );
+    let mut gpu_processor = if encoder.is_hardware() {
+        capture
+            .as_ref()
+            .and_then(|c| GpuVideoProcessor::for_desktop_capture(c, options.width, options.height).ok())
+    } else {
+        None
+    };
     let mut aac = AacEncoder::new(128_000).context("AAC encoder unavailable")?;
     let mut audio = match options.audio {
         AudioSource::Silence | AudioSource::Devices => None,
@@ -278,6 +296,7 @@ fn run_session(
     let mut samples = 0u64;
     let mut video_header = false;
     let mut latest_desktop = None;
+    let mut latest_nv12: Option<GpuNv12Frame> = None;
     let mut preview_tick = None;
     let mut test_frame = vec![0u8; options.width as usize * options.height as usize * 4];
 
@@ -295,18 +314,35 @@ fn run_session(
                 next_tick = tick + 1; // Skip missed ticks rather than accumulating latency or duplicating catch-up work.
                 let pts_ns = elapsed.as_nanos() as u64;
                 let encoded = if let Some(capture) = &mut capture {
-                    if let Some(frame) = capture.capture()? {
-                        let frame = Arc::new(frame);
-                        if let Some(preview) = preview { preview.publish(frame.clone()); }
-                        latest_desktop = Some(frame);
+                    if let Some(processor) = &mut gpu_processor {
+                        if let Some(gpu_frame) = capture.capture_gpu_frame()? {
+                            let nv12 = processor.process_gpu_frame(&gpu_frame, capture.rotation_degrees())?;
+                            latest_nv12 = Some(nv12);
+                            if let Some(preview) = preview {
+                                if let Ok(cpu_frame) = capture.readback_gpu_frame(&gpu_frame) {
+                                    preview.publish(Arc::new(cpu_frame));
+                                }
+                            }
+                        }
+                        latest_nv12
+                            .as_ref()
+                            .map(|frame| encoder.encode_gpu_nv12(frame, pts_ns))
+                            .transpose()?
+                            .unwrap_or_default()
+                    } else {
+                        if let Some(frame) = capture.capture()? {
+                            let frame = Arc::new(frame);
+                            if let Some(preview) = preview { preview.publish(frame.clone()); }
+                            latest_desktop = Some(frame);
+                        }
+                        // Desktop duplication emits only changes. Repeat the last owned image
+                        // on the output clock so static desktops still produce a continuous stream.
+                        latest_desktop
+                            .as_ref()
+                            .map(|frame| encoder.encode_frame(frame, pts_ns))
+                            .transpose()?
+                            .unwrap_or_default()
                     }
-                    // Desktop duplication emits only changes. Repeat the last owned image
-                    // on the output clock so static desktops still produce a continuous stream.
-                    latest_desktop
-                        .as_ref()
-                        .map(|frame| encoder.encode_frame(frame, pts_ns))
-                        .transpose()?
-                        .unwrap_or_default()
                 } else {
                     // Moving bars make frozen/incorrect timestamps visible in decoded test media.
                     if options.source == Source::Test {
