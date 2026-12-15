@@ -11,7 +11,7 @@ use theme::palette;
 #[path = "settings.rs"]
 mod settings;
 use settings::LiveSettings;
-use crate::config::Platform;
+use crate::stream_platform::Platform;
 use crate::windows_engine::audio::AudioControls;
 use crate::i18n::{self, Language, tr};
 use crate::windows_engine::core::{AudioSource, Session, SessionOptions, Source};

@@ -43,6 +43,12 @@ platform-windows = { package = "midulive-platform-windows", path = "crates/platf
 raw-window-handle = "0.6"
 image = { version = "0.25.10", default-features = false }
 
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+object = { version = "0.40", default-features = false, features = ["read_core", "pe", "std"] }
+
+[build-dependencies]
+embed-resource = "3.0.12"
+
 [workspace]
 members = ["crates/platform", "crates/platform-windows"]
 default-members = ["."]

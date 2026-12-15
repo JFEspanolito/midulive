@@ -1,5 +1,7 @@
 //! Windows engine foundations. Acquisition and streaming are not connected yet.
 pub mod capture;
+// The single-feed session does not use the layered compositor yet.
+#[cfg(test)]
 pub mod compositor;
 pub mod core;
 #[path = "../../common/engine/flv.rs"]

@@ -8,7 +8,6 @@ pub enum Renderer {
     D3d11 {
         adapter: AdapterInfo,
     },
-    Failed,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

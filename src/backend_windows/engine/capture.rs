@@ -1,11 +1,14 @@
 //! Windows capture identity and bounded, device-independent frame delivery.
 
+#[cfg(test)]
 use arrayvec::ArrayVec;
 use parking_lot::{Condvar, Mutex};
+#[cfg(test)]
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// All rendering settings that determine whether browser capture can be shared.
+#[cfg(test)]
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct BrowserCaptureKey {
     pub url: String,
@@ -17,6 +20,7 @@ pub struct BrowserCaptureKey {
 }
 
 /// Native identity only; persistence and device discovery belong to later milestones.
+#[cfg(test)]
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum CaptureKey {
     /// The stable Windows display device path, rather than an enumeration index.
@@ -31,6 +35,7 @@ pub enum CaptureKey {
     Browser(BrowserCaptureKey),
 }
 
+#[cfg(test)]
 const MAX_SCHEDULED: usize = 12;
 
 struct Published<T> {
@@ -41,9 +46,12 @@ struct Published<T> {
 /// Latest frame and bounded PTS queue. Use cheap shared-resource handles for `T`.
 /// Resource destructors always run outside both slot locks.
 pub struct FrameSlot<T: Clone> {
+    #[cfg(test)]
     pub standby: AtomicBool,
+    #[cfg(test)]
     last_standby_ns: AtomicU64,
     frame: Mutex<Published<T>>,
+    #[cfg(test)]
     scheduled: Mutex<ArrayVec<(Instant, T), MAX_SCHEDULED>>,
     fresh: Condvar,
 }
@@ -51,12 +59,15 @@ pub struct FrameSlot<T: Clone> {
 impl<T: Clone> Default for FrameSlot<T> {
     fn default() -> Self {
         Self {
+            #[cfg(test)]
             standby: AtomicBool::new(false),
+            #[cfg(test)]
             last_standby_ns: AtomicU64::new(0),
             frame: Mutex::new(Published {
                 frame: None,
                 generation: 0,
             }),
+            #[cfg(test)]
             scheduled: Mutex::new(ArrayVec::new()),
             fresh: Condvar::new(),
         }
@@ -65,6 +76,7 @@ impl<T: Clone> Default for FrameSlot<T> {
 
 impl<T: Clone> FrameSlot<T> {
     /// Keep standby cameras warm at five frames per second.
+    #[cfg(test)]
     pub fn camera_due(&self, now_ns: u64) -> bool {
         if !self.standby.load(Ordering::Relaxed) {
             return true;
@@ -89,6 +101,7 @@ impl<T: Clone> FrameSlot<T> {
     }
 
     /// Roll back equal/backward PTS, retain the latest expired frame, and cap at 12.
+    #[cfg(test)]
     pub fn schedule(&self, at: Instant, frame: T) {
         let mut stale = ArrayVec::<T, MAX_SCHEDULED>::new();
         {
@@ -109,6 +122,7 @@ impl<T: Clone> FrameSlot<T> {
         drop(stale);
     }
 
+    #[cfg(test)]
     pub fn present_through(&self, at: Instant) {
         let mut stale = ArrayVec::<T, MAX_SCHEDULED>::new();
         let mut latest = None;
@@ -127,10 +141,12 @@ impl<T: Clone> FrameSlot<T> {
         drop(stale);
     }
 
+    #[cfg(test)]
     pub fn get(&self) -> Option<T> {
         self.frame.lock().frame.clone()
     }
 
+    #[cfg(test)]
     pub fn generation(&self) -> u64 {
         self.frame.lock().generation
     }

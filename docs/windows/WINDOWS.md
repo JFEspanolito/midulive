@@ -27,6 +27,7 @@ The preview alternates blue and green test frames. It does not capture the deskt
 - Root Cargo dependencies select Apple frameworks and `crates/platform` only for macOS. Windows selects `crates/platform-windows`.
 - Native workspace crates are empty on other operating systems, so Windows workspace tests do not compile Apple APIs.
 - `build.rs` uses Cargo's compilation target to emit the existing Mach-O/Info.plist link actions only for macOS. OAuth environment precedence remains unchanged.
+- Windows builds embed the project icon from `web/favicon.ico` as resource 1 through `resources/midulive.rc`. The Windows SDK resource compiler must be installed. `cargo test --test build_target` checks the icon group and images in the linked executable.
 - `src/main.rs` preserves the Mac startup path and dispatches Windows to `src/backend_windows/bootstrap.rs`.
 - Shared locale selection uses ordered Windows UI languages through the safe native crate. Shared logging retains its existing queue, rotation and panic behavior; native QoS is Mac-only and the Windows log directory is platform-specific.
 - The application retains `#![forbid(unsafe_code)]`. Native Windows calls live in a separate crate with explicit safety comments and UI-thread-bound ownership.

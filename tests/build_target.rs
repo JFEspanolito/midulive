@@ -1,4 +1,4 @@
-//! Exercise build.rs independently of platform-specific application dependencies.
+//! Exercise build settings independently of platform-specific application dependencies.
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::OnceLock;
@@ -11,7 +11,7 @@ fn fixture() -> &'static Path {
             std::env::temp_dir().join(format!("midulive-build-probe-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
         let result = Command::new("rustc")
-            .args(["--edition=2024", "build.rs", "-o"])
+            .args(["--edition=2024", "build/settings.rs", "-o"])
             .arg(directory.join("build-probe.exe"))
             .output()
             .unwrap();
@@ -74,4 +74,39 @@ fn credentials_keep_environment_precedence_on_both_targets() {
         assert!(output.contains("cargo:rustc-env=MIDULIVE_YOUTUBE_CLIENT_ID=youtube-value"));
         assert!(!output.contains("UNRELATED_SETTING"));
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_executable_contains_the_gpui_taskbar_icon() {
+    use object::read::pe::{PeFile64, ResourceDirectory};
+    use object::{Object, ObjectSection};
+
+    let exe = std::fs::read(env!("CARGO_BIN_EXE_midulive")).unwrap();
+    let pe = PeFile64::parse(&*exe).unwrap();
+    let section = pe
+        .section_by_name(".rsrc")
+        .expect("missing Windows resources");
+    let resources = ResourceDirectory::new(section.data().unwrap());
+    let types = resources.root().unwrap();
+    let entries = |kind| {
+        types
+            .entries
+            .iter()
+            .find(|entry| entry.name_or_id().id() == Some(kind))
+            .unwrap_or_else(|| panic!("missing resource type {kind}"))
+            .data(resources)
+            .unwrap()
+            .table()
+            .unwrap()
+    };
+    // GPUI calls LoadImageW with integer ID 1 (RT_GROUP_ICON).
+    let groups = entries(14);
+    assert!(
+        groups
+            .entries
+            .iter()
+            .any(|entry| entry.name_or_id().id() == Some(1))
+    );
+    assert!(!entries(3).entries.is_empty(), "missing RT_ICON images");
 }

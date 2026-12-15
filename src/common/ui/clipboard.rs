@@ -93,6 +93,20 @@ mod tests {
     use crate::config::SourceKind;
 
     #[core::prelude::v1::test]
+    fn copying_a_scene_preserves_source_labels_and_renews_ids() {
+        let mut scene = Scene::new("Studio");
+        scene.sources.push(Source::new("Color", SourceKind::Color { rgb: 0 }, (1920, 1080)));
+        let copy = scene_for(std::slice::from_ref(&scene), &scene);
+        assert_ne!(copy.id, scene.id);
+        assert_ne!(copy.name, scene.name);
+        assert_eq!(copy.sources.len(), 1);
+        assert_ne!(copy.sources[0].id, scene.sources[0].id);
+        assert_eq!(Clip::Source(copy.sources[0].clone()).label(), Clip::Source(scene.sources[0].clone()).label());
+        let name = copy.name.clone();
+        assert!(Clip::Scene(copy).label().contains(&name));
+    }
+
+    #[core::prelude::v1::test]
     fn names() {
         let taken = ["Cámara", "Cámara (copia)", "Fondo (copia 2)"];
         let is_taken = |n: &str| taken.contains(&n);

@@ -26,6 +26,7 @@ pub struct MediaPacket {
     pub ts_ms: u32,
     /// Cuerpo del tag FLV (idéntico al payload del mensaje RTMP).
     pub data: Bytes,
+    #[cfg_attr(target_os = "windows", expect(dead_code, reason = "Only the macOS output queue reads this metadata"))]
     pub keyframe: bool,
     /// Cabecera de secuencia (SPS/PPS, AudioSpecificConfig) o metadatos.
     pub header: bool,
@@ -353,6 +354,7 @@ pub fn video_frame_track(
 /// AudioSpecificConfig para AAC-LC 48 kHz estéreo.
 pub const AAC_LC_48K_STEREO_ASC: [u8; 2] = [0x11, 0x90];
 
+#[cfg(target_os = "macos")]
 const AAC_LC_44K_STEREO_ASC: [u8; 2] = [0x12, 0x10];
 
 pub fn audio_sequence_header() -> MediaPacket {
@@ -362,12 +364,14 @@ pub fn audio_sequence_header() -> MediaPacket {
 
 /// Marca (en `MediaPacket::track`) de los paquetes de audio a `rate` Hz: 0 a
 /// 48 kHz, que es lo que reciben casi todos los destinos y la grabación.
+#[cfg(target_os = "macos")]
 pub fn audio_track(rate: u32) -> u8 {
     u8::from(rate == 44_100)
 }
 
 /// Adapta una cabecera (AAC o `onMetaData`, siempre a 48 kHz) a un destino que
 /// recibe el audio a `rate` Hz.
+#[cfg(target_os = "macos")]
 pub fn header_at_rate(pkt: MediaPacket, rate: u32) -> MediaPacket {
     if audio_track(rate) == 0 || !pkt.header {
         return pkt;

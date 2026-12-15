@@ -11,6 +11,7 @@ pub mod palette {
     pub fn ok() -> Hsla {
         rgb(0x34D399).into()
     }
+    #[cfg(target_os = "macos")]
     pub fn warn() -> Hsla {
         rgb(0xFBBF24).into()
     }
@@ -21,9 +22,11 @@ pub mod palette {
     pub fn panel_header() -> Hsla {
         rgb(0x1A1D23).into()
     }
+    #[cfg(target_os = "macos")]
     pub fn row_hover() -> Hsla {
         rgb(0x1F232B).into()
     }
+    #[cfg(target_os = "macos")]
     pub fn row_selected() -> Hsla {
         rgb(0x2A2550).into()
     }
