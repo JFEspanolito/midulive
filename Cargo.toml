@@ -48,9 +48,9 @@ members = ["crates/platform", "crates/platform-windows"]
 default-members = ["."]
 exclude = ["vendor"]
 
-# GPUI con un único cambio de rendimiento (ver vendor/gpui-pre/MIDULIVE.md):
-# registrar los elementos enfocables ya no reordena un árbol en cada frame.
+# Parches locales del renderizador y la interfaz (ver vendor/*/MIDULIVE.md).
 [patch.crates-io]
+gpui-pre-apple = { path = "vendor/gpui-pre-apple" }
 gpui-pre = { path = "vendor/gpui-pre" }
 
 [profile.dev]
@@ -73,5 +73,6 @@ codegen-units = 1
 strip = true
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui-pre-apple = { version = "=0.3.12", features = ["test-support"] }
 # test-support directo sobre GPUI (la feature equivalente de gpui-kit arrastra un backend incompatible).
 gpui-pre = { version = "=0.3.12", features = ["test-support"] }

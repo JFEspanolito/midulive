@@ -9,8 +9,9 @@
 use crate::config::{
     AUDIO_BITRATES, COUNTDOWN_MAX_SECS, Config, Countdown, CountdownFont, CountdownFormat, CountdownWeight,
     Crop, Destination, EncoderKind, H264Profile, Platform, RateControl, Rect, Scene, Source,
-    SourceKind,
+    SourceKind, parse_hex_color,
 };
+use crate::twitch::http;
 use anyhow::{Context, Result};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -216,48 +217,10 @@ fn obs_color(v: &Value) -> Option<(u32, f32)> {
     Some(((r << 16) | (g << 8) | b, a as f32 / 255.0))
 }
 
-/// "fff", "#ffffff"…
-fn hex_color(text: &str) -> Option<u32> {
-    let hex = text.trim().trim_start_matches('#');
-    let hex = match hex.len() {
-        3 => hex.chars().flat_map(|c| [c, c]).collect(),
-        6 => hex.to_string(),
-        _ => return None,
-    };
-    u32::from_str_radix(&hex, 16).ok()
-}
-
-fn percent_decode(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'+' => out.push(b' '),
-            b'%' if i + 2 < bytes.len() => {
-                match u8::from_str_radix(std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or(""), 16) {
-                    Ok(b) => {
-                        out.push(b);
-                        i += 2;
-                    }
-                    Err(_) => out.push(b'%'),
-                }
-            }
-            b => out.push(b),
-        }
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
+/// Parámetros de la consulta de `url` (el último gana si se repiten).
 fn query_params(url: &str) -> HashMap<String, String> {
-    let query = url.split_once('?').map_or("", |(_, q)| q);
-    let query = query.split('#').next().unwrap_or("");
-    query
-        .split('&')
-        .filter_map(|kv| kv.split_once('='))
-        .map(|(k, v)| (percent_decode(k), percent_decode(v)))
-        .collect()
+    let url = url.split('#').next().unwrap_or("");
+    http::query_params(url).into_iter().collect()
 }
 
 fn host_of(server: &str) -> String {
@@ -295,9 +258,11 @@ fn parse_size(text: &str) -> Option<(f32, f32)> {
     Some((w.parse().ok()?, h.parse().ok()?))
 }
 
-/// Proporción que aplica Midulive al capturar la pantalla: nunca mayor que el lienzo.
+/// Escala con la que Midulive captura una pantalla: los recortes, en píxeles
+/// de la pantalla en OBS, pasan a píxeles de la captura.
 fn capture_fit(pixels: (f32, f32), canvas: (f32, f32)) -> f32 {
-    (canvas.0 / pixels.0.max(1.0)).min(canvas.1 / pixels.1.max(1.0)).min(1.0)
+    let pixels = (f64::from(pixels.0), f64::from(pixels.1));
+    platform::capture::capture_scale(pixels, (f64::from(canvas.0), f64::from(canvas.1))) as f32
 }
 
 fn platform_for(hint: &str, server: &str) -> Platform {
@@ -642,22 +607,39 @@ impl Importer<'_> {
 
     fn opacity(&mut self, source: &Value) -> f32 {
         let name = source["name"].as_str().unwrap_or("");
-        let mut opacity = 1.0;
+        let opacity = self.fold_filters(source, "Filtros", name, 1.0, |id, settings| match id {
+            "color_filter_v2" => Some(f32_of(&settings["opacity"]).unwrap_or(1.0)),
+            "color_filter" => Some(f32_of(&settings["opacity"]).unwrap_or(100.0) / 100.0),
+            _ => None,
+        });
+        opacity.clamp(0.0, 1.0)
+    }
+
+    /// Multiplica `value` por el factor de cada filtro activo de `source` que
+    /// `factor` reconoce (por su id y sus ajustes) y anota los demás, que
+    /// Midulive no sabe aplicar.
+    fn fold_filters(
+        &mut self,
+        source: &Value,
+        what: &str,
+        name: &str,
+        mut value: f32,
+        factor: impl Fn(&str, &Value) -> Option<f32>,
+    ) -> f32 {
         let mut unsupported = Vec::new();
         for filter in source["filters"].as_array().into_iter().flatten() {
             if filter["enabled"].as_bool() == Some(false) {
                 continue;
             }
-            match filter["id"].as_str().unwrap_or("") {
-                "color_filter_v2" => opacity *= f32_of(&filter["settings"]["opacity"]).unwrap_or(1.0),
-                "color_filter" => opacity *= f32_of(&filter["settings"]["opacity"]).unwrap_or(100.0) / 100.0,
-                _ => unsupported.push(filter["name"].as_str().unwrap_or("?").to_string()),
+            match factor(filter["id"].as_str().unwrap_or(""), &filter["settings"]) {
+                Some(factor) => value *= factor,
+                None => unsupported.push(filter["name"].as_str().unwrap_or("?").to_string()),
             }
         }
         if !unsupported.is_empty() {
-            self.note(format!("Filtros no soportados en «{name}»: {}", unsupported.join(", ")));
+            self.note(format!("{what} no soportados en «{name}»: {}", unsupported.join(", ")));
         }
-        opacity.clamp(0.0, 1.0)
+        value
     }
 
     fn display(&mut self, name: &str, uuid: Option<&str>) -> Option<ObsDisplay> {
@@ -1010,20 +992,10 @@ impl Importer<'_> {
     fn mic(&mut self, source: &Value, config: &mut Config) {
         let name = source["name"].as_str().unwrap_or("Micrófono");
         let device = source["settings"]["device_id"].as_str().filter(|d| !d.is_empty() && *d != "default");
-        let mut volume = f32_of(&source["volume"]).unwrap_or(1.0);
-        let mut unsupported = Vec::new();
-        for filter in source["filters"].as_array().into_iter().flatten() {
-            if filter["enabled"].as_bool() == Some(false) {
-                continue;
-            }
-            match filter["id"].as_str() {
-                Some("gain_filter") => volume *= db_to_gain(filter["settings"]["db"].as_f64().unwrap_or(0.0)),
-                _ => unsupported.push(filter["name"].as_str().unwrap_or("?").to_string()),
-            }
-        }
-        if !unsupported.is_empty() {
-            self.note(format!("Filtros de audio no soportados en «{name}»: {}", unsupported.join(", ")));
-        }
+        let volume = f32_of(&source["volume"]).unwrap_or(1.0);
+        let volume = self.fold_filters(source, "Filtros de audio", name, volume, |id, settings| {
+            (id == "gain_filter").then(|| db_to_gain(settings["db"].as_f64().unwrap_or(0.0)))
+        });
         if volume > 1.5 {
             self.note(format!("«{name}»: la ganancia de OBS supera el máximo de Midulive (150 %)"));
         }
@@ -1058,7 +1030,7 @@ fn countdown_from_url(url: &str) -> Option<Countdown> {
     let mut countdown = Countdown { duration_secs: secs, ..Countdown::default() };
     let style = &mut countdown.style;
     style.size = COUNTDOWN_PAGE_FONT;
-    style.rgb = params.get("color").and_then(|c| hex_color(c)).unwrap_or(0xFFFFFF);
+    style.rgb = params.get("color").and_then(|c| parse_hex_color(c)).unwrap_or(0xFFFFFF);
     // La página muestra siempre HH:MM:SS, sin fondo (OBS lo hace transparente).
     style.format = CountdownFormat::HoursMinutesSeconds;
     style.background = false;
@@ -1108,10 +1080,9 @@ pub fn import(obs: &Path, base: &Config, machine: &dyn Machine) -> Result<Import
 
 /// `midulive --import-obs [--obs-dir <carpeta>] [--dry-run]`
 pub fn cli(args: &[String]) -> i32 {
-    let value_of = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
-    let dir = value_of("--obs-dir").map(PathBuf::from).unwrap_or_else(default_dir);
-    let dry_run = args.iter().any(|a| a == "--dry-run");
-    if !dry_run && !args.iter().any(|a| a == "--force") && app_running() {
+    let dir = crate::arg_value(args, "--obs-dir").map(PathBuf::from).unwrap_or_else(default_dir);
+    let dry_run = crate::flag(args, "--dry-run");
+    if !dry_run && !crate::flag(args, "--force") && app_running() {
         eprintln!(
             "Midulive está abierto: ciérralo antes de importar (al salir guarda su configuración y \
              sobrescribiría la importada). Usa --force para importar igualmente."
@@ -1454,8 +1425,7 @@ mod tests {
     #[test]
     fn parses_helpers() {
         assert_eq!(obs_color(&serde_json::json!(4278190335u32)), Some((0xFF0000, 1.0)));
-        assert_eq!(hex_color("fff"), Some(0xFFFFFF));
-        assert_eq!(percent_decode("Bebas%20Neue+x"), "Bebas Neue x");
+        assert_eq!(query_params("https://x/?font=Bebas%20Neue+x#y")["font"], "Bebas Neue x");
         assert_eq!(parse_size("AVCaptureSessionPreset1280x720"), Some((1280.0, 720.0)));
         let format = decode_base64("Mzg0MHgyMTYwIDI5Ljk3MC0yOS45NzAgMiA4NzU3MDQ0Mzg=").unwrap();
         assert_eq!(parse_size(&String::from_utf8(format).unwrap()), Some((3840.0, 2160.0)));
@@ -1464,7 +1434,10 @@ mod tests {
         assert_eq!(platform_for("", "rtmps://fa723fc1b171.global-contribute.live-video.net"), Platform::Kick);
         assert_eq!(platform_for("Facebook Live", "rtmps://live-api-s.facebook.com:443/rtmp/"), Platform::Facebook);
         assert_eq!(platform_for("", "rtmps://live-api-s.facebook.com:443/rtmp/"), Platform::Facebook);
-        assert_eq!(capture_fit((3840.0, 2160.0), (1920.0, 1080.0)), 0.5);
+        // La captura llega al menos a 4K aunque el lienzo sea menor.
+        assert_eq!(capture_fit((3840.0, 2160.0), (1920.0, 1080.0)), 1.0);
+        assert_eq!(capture_fit((5120.0, 2880.0), (1920.0, 1080.0)), 0.75);
+        assert_eq!(capture_fit((5120.0, 2880.0), (7680.0, 4320.0)), 1.0);
         let ini = Ini::parse("\u{feff}[A]\nk = v\n;c\n[B]\nn=2\nempty=\n");
         assert_eq!((ini.get("A", "k"), ini.num("B", "n"), ini.get("B", "empty")), (Some("v"), Some(2.0), None));
     }

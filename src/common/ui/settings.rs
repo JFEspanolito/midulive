@@ -1,18 +1,17 @@
 //! Ventana de ajustes: destinos de emisión, codificador, vídeo, audio y grabación.
 
 use super::main_view::{MainView, on};
-use super::twitch::lucide;
+use super::lucide;
 use super::{AppIcon, palette};
 use crate::i18n::tr;
 use crate::config::{
-    AUDIO_BITRATES, Canvas, Destination, EncoderKind, FRAME_RATES, H264Profile, MouseAction, Platform, RESOLUTIONS,
+    AUDIO_BITRATES, Canvas, Config, Destination, EncoderKind, FRAME_RATES, H264Profile, MouseAction, Platform, RESOLUTIONS,
     RateControl,
     RecordCodec, RecordQuality, VERTICAL_RESOLUTIONS, YouTubeClient,
 };
 use crate::engine::devices::{self, DeviceInfo};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
@@ -225,38 +224,27 @@ impl SettingsView {
                 })
             }),
         ];
-        let bitrate = cx.new(|cx| {
-            InputState::new(window, cx).default_value(config.output.video_bitrate_kbps.to_string()).placeholder("6000")
-        });
-        subs.push(cx.subscribe(&bitrate, |this: &mut Self, state, ev: &InputEvent, cx| {
-            if !matches!(ev, InputEvent::Change) {
-                return;
-            }
-            if let Ok(kbps) = state.read(cx).value().trim().parse::<u32>() {
-                if (200..=100_000).contains(&kbps) {
-                    this.main.update(cx, |m, cx| {
-                        m.config.output.video_bitrate_kbps = kbps;
-                        m.settings_changed(cx);
-                    });
-                }
-            }
-        }));
-        let vertical_bitrate = cx.new(|cx| {
-            InputState::new(window, cx).default_value(config.vertical.bitrate_kbps.to_string()).placeholder("6000")
-        });
-        subs.push(cx.subscribe(&vertical_bitrate, |this: &mut Self, state, ev: &InputEvent, cx| {
-            if !matches!(ev, InputEvent::Change) {
-                return;
-            }
-            if let Ok(kbps) = state.read(cx).value().trim().parse::<u32>()
-                && (200..=100_000).contains(&kbps)
-            {
-                this.main.update(cx, |m, cx| {
-                    m.config.vertical.bitrate_kbps = kbps;
-                    m.settings_changed(cx);
-                });
-            }
-        }));
+        // Bitrate de vídeo del lienzo principal y del vertical.
+        let set_main: fn(&mut Config, u32) = |c, kbps| c.output.video_bitrate_kbps = kbps;
+        let set_vertical: fn(&mut Config, u32) = |c, kbps| c.vertical.bitrate_kbps = kbps;
+        let [bitrate, vertical_bitrate] =
+            [(config.output.video_bitrate_kbps, set_main), (config.vertical.bitrate_kbps, set_vertical)].map(|(kbps, set)| {
+                let state = cx.new(|cx| InputState::new(window, cx).default_value(kbps.to_string()).placeholder("6000"));
+                subs.push(cx.subscribe(&state, move |this: &mut Self, state, ev: &InputEvent, cx| {
+                    if !matches!(ev, InputEvent::Change) {
+                        return;
+                    }
+                    if let Ok(kbps) = state.read(cx).value().trim().parse::<u32>()
+                        && (200..=100_000).contains(&kbps)
+                    {
+                        this.main.update(cx, |m, cx| {
+                            set(&mut m.config, kbps);
+                            m.settings_changed(cx);
+                        });
+                    }
+                }));
+                state
+            });
         let record_dir = cx.new(|cx| InputState::new(window, cx).default_value(config.output.record_dir.clone()));
         subs.push(cx.subscribe(&record_dir, |this: &mut Self, state, ev: &InputEvent, cx| {
             if matches!(ev, InputEvent::Change) {
@@ -475,24 +463,11 @@ fn choice<T: Clone + PartialEq + 'static>(
     disabled: bool,
     apply: fn(&mut MainView, T, &mut Context<MainView>),
 ) -> AnyElement {
-    let label = options.iter().find(|(_, v)| *v == current).map(|(l, _)| l.clone()).unwrap_or_else(|| "—".into());
-    let button = Button::new(id).outline().small().label(label).dropdown_caret(true);
-    if disabled {
-        return button.disabled(true).into_any_element();
-    }
+    let options = options.into_iter().map(|(label, value)| (label.into(), value)).collect();
     let weak = main.downgrade();
-    button
-        .dropdown_menu(move |mut menu, _, _| {
-            for (label, value) in options.iter().cloned() {
-                let weak = weak.clone();
-                let checked = value == current;
-                menu = menu.item(PopupMenuItem::new(label).checked(checked).on_click(move |_, _, cx| {
-                    weak.update(cx, |m, cx| apply(m, value.clone(), cx)).ok();
-                }));
-            }
-            menu
-        })
-        .into_any_element()
+    super::dropdown(id, options, current, disabled, move |value, _, cx| {
+        weak.update(cx, |m, cx| apply(m, value, cx)).ok();
+    })
 }
 
 /// Título de un grupo de ajustes, en mayúsculas sobre su tarjeta.
@@ -933,34 +908,19 @@ impl SettingsView {
                         )
                 })
                 .when(vertical_on, |el| {
-                    let current = dest.canvas;
                     let weak = main.downgrade();
+                    let options = Canvas::ALL.map(|canvas| (canvas.label().into(), canvas)).to_vec();
                     el.child(labeled(
                         tr("Lienzo", "Canvas"),
-                        h_flex().child(
-                            Button::new(("settings-dest-canvas", ix))
-                                .outline()
-                                .small()
-                                .label(current.label())
-                                .dropdown_caret(true)
-                                .dropdown_menu(move |mut menu, _, _| {
-                                    for canvas in Canvas::ALL {
-                                        let weak = weak.clone();
-                                        menu = menu.item(PopupMenuItem::new(canvas.label()).checked(canvas == current).on_click(
-                                            move |_, _, cx| {
-                                                weak.update(cx, |m, cx| {
-                                                    if let Some(d) = m.config.destinations.iter_mut().find(|d| d.id == id) {
-                                                        d.canvas = canvas;
-                                                        m.settings_changed(cx);
-                                                    }
-                                                })
-                                                .ok();
-                                            },
-                                        ));
-                                    }
-                                    menu
-                                }),
-                        ),
+                        h_flex().child(super::dropdown(("settings-dest-canvas", ix), options, dest.canvas, false, move |canvas, _, cx| {
+                            weak.update(cx, |m, cx| {
+                                if let Some(d) = m.config.destinations.iter_mut().find(|d| d.id == id) {
+                                    d.canvas = canvas;
+                                    m.settings_changed(cx);
+                                }
+                            })
+                            .ok();
+                        })),
                         cx,
                     ))
                 })
@@ -1316,16 +1276,10 @@ impl SettingsView {
         let dir_state = self.record_dir.clone();
         let browse = Button::new("browse-dir").outline().small().label(tr("Elegir…", "Choose…")).on_click(cx.listener(
             move |_, _: &ClickEvent, window, cx| {
-                let paths = cx.prompt_for_paths(PathPromptOptions {
-                    files: false,
-                    directories: true,
-                    multiple: false,
-                    prompt: Some(tr("Elegir carpeta", "Choose folder").into()),
-                });
+                let dir = super::pick_path(cx, true, tr("Elegir carpeta", "Choose folder"));
                 let dir_state = dir_state.clone();
                 cx.spawn_in(window, async move |this, cx| {
-                    let Ok(Ok(Some(paths))) = paths.await else { return };
-                    let Some(dir) = paths.into_iter().next().map(|p| p.to_string_lossy().to_string()) else { return };
+                    let Some(dir) = dir.await.map(|p| p.to_string_lossy().to_string()) else { return };
                     this.update_in(cx, |this, window, cx| {
                         dir_state.update(cx, |s, cx| s.set_value(dir.clone(), window, cx));
                         this.main.update(cx, |m, cx| {

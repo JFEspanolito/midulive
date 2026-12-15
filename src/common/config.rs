@@ -1167,7 +1167,7 @@ impl ChatFeed {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChatMessage {
     pub platform: Platform,
-    pub content: ChatHighlight,
+    pub content: std::sync::Arc<ChatHighlight>,
 }
 
 /// Mensaje del chat que se está mostrando en el directo. Es estado de la
@@ -1185,7 +1185,7 @@ pub struct ChatHighlight {
     /// Foto del autor (los bytes del archivo).
     pub avatar: Option<std::sync::Arc<[u8]>>,
     /// Emojis con imagen: qué parte de `text` sustituyen (en bytes) y su archivo.
-    pub emotes: Vec<(std::ops::Range<usize>, std::sync::Arc<[u8]>)>,
+    pub emotes: Vec<(std::ops::Range<usize>, std::sync::Arc<Vec<u8>>)>,
 }
 
 /// De qué avisa una alerta de Twitch.
@@ -1264,7 +1264,7 @@ pub struct TwitchAlert {
     pub text: String,
     pub avatar: Option<std::sync::Arc<[u8]>>,
     /// Emojis con imagen: qué parte de `text` sustituyen (en bytes) y su archivo.
-    pub emotes: Vec<(std::ops::Range<usize>, std::sync::Arc<[u8]>)>,
+    pub emotes: Vec<(std::ops::Range<usize>, std::sync::Arc<Vec<u8>>)>,
     /// Prueba desde el editor de la fuente: se ve en el preview, pero no se emite.
     pub test: bool,
 }
@@ -1417,6 +1417,24 @@ pub fn contain(rect: Rect, content: (f32, f32)) -> (Rect, f32) {
     let scale = (w / content.0.max(1.0)).min(h / content.1.max(1.0));
     let (cw, ch) = (content.0 * scale, content.1 * scale);
     ((x + (w - cw) / 2.0, y + (h - ch) / 2.0, cw, ch), scale)
+}
+
+/// Color 0xRRGGBB de "#RRGGBB", "RRGGBB" o "#RGB" (el `#` es opcional).
+pub fn parse_hex_color(text: &str) -> Option<u32> {
+    let hex = text.trim().trim_start_matches('#');
+    // `from_str_radix` admite un signo delante: sólo dígitos hexadecimales.
+    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let value = u32::from_str_radix(hex, 16).ok()?;
+    match hex.len() {
+        6 => Some(value),
+        3 => {
+            let (r, g, b) = ((value >> 8) & 0xF, (value >> 4) & 0xF, value & 0xF);
+            Some((r * 17) << 16 | (g * 17) << 8 | (b * 17))
+        }
+        _ => None,
+    }
 }
 
 impl Crop {
@@ -1735,7 +1753,23 @@ pub struct YouTubeAccount {
     pub refresh_token: String,
 }
 
+/// Copia en una cuenta los tokens OAuth renovados. `false` si ya eran esos:
+/// no hace falta volver a guardar la configuración.
+fn replace_tokens(access_token: &mut String, refresh_token: &mut String, access: String, refresh: String) -> bool {
+    if *access_token == access && *refresh_token == refresh {
+        return false;
+    }
+    *access_token = access;
+    *refresh_token = refresh;
+    true
+}
+
 impl YouTubeAccount {
+    /// Guarda los tokens renovados; `false` si no cambiaron.
+    pub fn store_tokens(&mut self, access: String, refresh: String) -> bool {
+        replace_tokens(&mut self.access_token, &mut self.refresh_token, access, refresh)
+    }
+
     /// Página de YouTube Studio donde se prepara el directo de este canal.
     pub fn live_page(&self) -> Option<String> {
         let id = self.channel_id.trim();
@@ -1752,6 +1786,13 @@ pub struct TwitchAccount {
     pub display_name: String,
     pub access_token: String,
     pub refresh_token: String,
+}
+
+impl TwitchAccount {
+    /// Guarda los tokens renovados; `false` si no cambiaron.
+    pub fn store_tokens(&mut self, access: String, refresh: String) -> bool {
+        replace_tokens(&mut self.access_token, &mut self.refresh_token, access, refresh)
+    }
 }
 
 /// Preferencias de la ventana que se recuerdan entre sesiones.
@@ -1883,7 +1924,12 @@ impl Config {
         fn finite_clamp(v: f32, default: f32, min: f32, max: f32) -> f32 {
             if v.is_finite() { v.clamp(min, max) } else { default }
         }
-        fn sanitize_crop(crop: &mut Crop) {
+        fn sanitize_layout(layout: &mut Layout) {
+            layout.x = finite_clamp(layout.x, 0.0, -32768.0, 32768.0);
+            layout.y = finite_clamp(layout.y, 0.0, -32768.0, 32768.0);
+            layout.w = finite_clamp(layout.w, 64.0, 1.0, 32768.0);
+            layout.h = finite_clamp(layout.h, 64.0, 1.0, 32768.0);
+            let crop = &mut layout.crop;
             crop.left = finite_clamp(crop.left, 0.0, 0.0, 32768.0);
             crop.top = finite_clamp(crop.top, 0.0, 0.0, 32768.0);
             crop.right = finite_clamp(crop.right, 0.0, 0.0, 32768.0);
@@ -1936,38 +1982,31 @@ impl Config {
             self.destinations.insert(at, Destination::new(platform));
         }
 
+        // Destinos, escenas y fuentes comparten espacio de ids: uno nulo o repetido se renueva.
         let mut seen_ids = std::collections::HashSet::new();
+        let mut unique = |id: &mut u64| {
+            if *id == 0 || !seen_ids.insert(*id) {
+                *id = new_id();
+                seen_ids.insert(*id);
+            }
+        };
         for dest in &mut self.destinations {
-            if dest.id == 0 || !seen_ids.insert(dest.id) {
-                dest.id = new_id();
-                seen_ids.insert(dest.id);
-            }
+            unique(&mut dest.id);
         }
+        let effects = Effects::default();
         for scene in &mut self.scenes {
-            if scene.id == 0 || !seen_ids.insert(scene.id) {
-                scene.id = new_id();
-                seen_ids.insert(scene.id);
-            }
+            unique(&mut scene.id);
             for source in &mut scene.sources {
-                if source.id == 0 || !seen_ids.insert(source.id) {
-                    source.id = new_id();
-                    seen_ids.insert(source.id);
-                }
-                source.x = finite_clamp(source.x, 0.0, -32768.0, 32768.0);
-                source.y = finite_clamp(source.y, 0.0, -32768.0, 32768.0);
-                source.w = finite_clamp(source.w, 64.0, 1.0, 32768.0);
-                source.h = finite_clamp(source.h, 64.0, 1.0, 32768.0);
+                unique(&mut source.id);
+                let mut main = source.layout(Canvas::Main);
+                sanitize_layout(&mut main);
+                source.set_layout(Canvas::Main, main);
                 source.opacity = finite_clamp(source.opacity, 1.0, 0.0, 1.0);
-                sanitize_crop(&mut source.crop);
                 if let Some(v) = &mut source.vertical {
-                    v.x = finite_clamp(v.x, 0.0, -32768.0, 32768.0);
-                    v.y = finite_clamp(v.y, 0.0, -32768.0, 32768.0);
-                    v.w = finite_clamp(v.w, 64.0, 1.0, 32768.0);
-                    v.h = finite_clamp(v.h, 64.0, 1.0, 32768.0);
-                    sanitize_crop(&mut v.crop);
+                    sanitize_layout(v);
                 }
-                source.effects.radius = finite_clamp(source.effects.radius, 32.0, 0.0, 8192.0);
-                source.effects.border_width = finite_clamp(source.effects.border_width, 0.0, 0.0, 512.0);
+                source.effects.radius = finite_clamp(source.effects.radius, effects.radius, 0.0, 8192.0);
+                source.effects.border_width = finite_clamp(source.effects.border_width, effects.border_width, 0.0, 512.0);
                 match &mut source.kind {
                     SourceKind::Text { size, .. } => *size = finite_clamp(*size, 48.0, 4.0, 2000.0),
                     SourceKind::Chat(style) => style.size = finite_clamp(style.size, ChatOverlayStyle::SIZE, 8.0, 500.0),
@@ -1991,11 +2030,12 @@ impl Config {
                         style.duration_secs = style.duration_secs.clamp(*durations.start(), *durations.end());
                     }
                     SourceKind::Countdown(c) => {
+                        let default = CountdownStyle::default();
                         c.duration_secs = c.duration_secs.clamp(1, COUNTDOWN_MAX_SECS);
-                        c.style.size = finite_clamp(c.style.size, 120.0, 8.0, 2000.0);
-                        c.style.bg_opacity = finite_clamp(c.style.bg_opacity, 0.6, 0.0, 1.0);
-                        c.style.bg_radius = finite_clamp(c.style.bg_radius, 28.0, 0.0, 2000.0);
-                        c.style.bg_padding = finite_clamp(c.style.bg_padding, 36.0, 0.0, 1000.0);
+                        c.style.size = finite_clamp(c.style.size, default.size, 8.0, 2000.0);
+                        c.style.bg_opacity = finite_clamp(c.style.bg_opacity, default.bg_opacity, 0.0, 1.0);
+                        c.style.bg_radius = finite_clamp(c.style.bg_radius, default.bg_radius, 0.0, 2000.0);
+                        c.style.bg_padding = finite_clamp(c.style.bg_padding, default.bg_padding, 0.0, 1000.0);
                     }
                     _ => {}
                 }
@@ -2193,6 +2233,22 @@ mod tests {
     }
 
     #[test]
+    fn store_tokens_only_reports_real_changes() {
+        let mut account = TwitchAccount {
+            user_id: "1".into(),
+            login: "canal".into(),
+            display_name: "Canal".into(),
+            access_token: "a".into(),
+            refresh_token: "r".into(),
+        };
+        assert!(!account.store_tokens("a".into(), "r".into()), "los mismos tokens no obligan a guardar");
+        assert!(account.store_tokens("a2".into(), "r".into()));
+        assert_eq!((account.access_token.as_str(), account.refresh_token.as_str()), ("a2", "r"));
+        assert!(account.store_tokens("a2".into(), "r2".into()), "basta con que cambie uno");
+        assert_eq!(account.refresh_token, "r2");
+    }
+
+    #[test]
     fn stream_bitrate_respects_every_active_destination() {
         let mut config = Config::default();
         config.output.video_bitrate_kbps = 10_000;
@@ -2224,6 +2280,19 @@ mod tests {
         assert_eq!(k.for_stream().key, "x", "sólo existe en Twitch");
     }
     use super::*;
+
+    #[test]
+    fn hex_colors() {
+        assert_eq!(parse_hex_color("#FF8800"), Some(0xFF8800));
+        assert_eq!(parse_hex_color("abc"), Some(0xAABBCC));
+        assert_eq!(parse_hex_color("fff"), Some(0xFFFFFF));
+        assert_eq!(parse_hex_color(" #0f0 "), Some(0x00FF00));
+        assert_eq!(parse_hex_color("#12345"), None);
+        assert_eq!(parse_hex_color("zzzzzz"), None);
+        assert_eq!(parse_hex_color(""), None);
+        assert_eq!(parse_hex_color("+ab"), None, "un signo no es un color");
+        assert_eq!(parse_hex_color("+abcde"), None);
+    }
 
     #[test]
     fn chat_sources_with_the_old_defaults_take_the_new_ones() {
@@ -2409,6 +2478,24 @@ mod canvas_tests {
         let vertical = source.layout(Canvas::Vertical);
         assert_eq!((vertical.x, vertical.y, vertical.w, vertical.h, vertical.visible), (10.0, 20.0, 300.0, 400.0, false));
         assert_eq!(source.name, "Cara", "el resto de cambios van a la fuente");
+    }
+
+    #[test]
+    fn normalize_repairs_both_layouts_and_ids() {
+        let mut config = Config::default();
+        let mut source = Source::new("Cámara", SourceKind::Camera { device_id: String::new() }, (1920, 1080));
+        (source.x, source.w, source.crop.left) = (f32::NAN, 0.0, -5.0);
+        let crop = Crop { top: f32::NAN, ..Crop::default() };
+        source.vertical = Some(Layout { x: 1e9, h: f32::INFINITY, crop, ..source.layout(Canvas::Main) });
+        source.id = config.scenes[0].id;
+        config.scenes[0].sources.push(source);
+        config.normalize();
+        let source = &config.scenes[0].sources[0];
+        assert_ne!(source.id, config.scenes[0].id, "id repetido");
+        let main = source.layout(Canvas::Main);
+        assert_eq!((main.x, main.w, main.crop.left), (0.0, 1.0, 0.0));
+        let vertical = source.layout(Canvas::Vertical);
+        assert_eq!((vertical.x, vertical.h, vertical.crop.top), (32768.0, 64.0, 0.0));
     }
 
     #[test]
