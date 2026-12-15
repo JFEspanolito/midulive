@@ -295,19 +295,21 @@ fn run_session(
             devices[1] = Some(WasapiCapture::for_device(true, Some(id)).context("Selected output unavailable")?);
         }
     }
-    let mut output = Output::open(
-        options.recording.as_deref(),
-        options.server.as_deref(),
-        &options.key,
-    )?;
-    output.write(&flv::metadata_packet(&flv::StreamInfo {
+    let stream_info = flv::StreamInfo {
         width: options.width,
         height: options.height,
         fps: options.fps,
         video_kbps: options.video_bitrate / 1000,
         audio_kbps: 128,
         hevc: false,
-    }))?;
+    };
+    let mut output = Output::open(
+        options.recording.as_deref(),
+        options.server.as_deref(),
+        &options.key,
+        &stream_info,
+    )?;
+    output.write(&flv::metadata_packet(&stream_info))?;
     output.write(&flv::audio_sequence_header())?;
     let audio_origin_ns = platform_windows::audio_clock_ns()?;
     let mut mixer = AudioMixer::new(audio_origin_ns);

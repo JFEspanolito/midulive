@@ -26,7 +26,6 @@ pub struct MediaPacket {
     pub ts_ms: u32,
     /// Cuerpo del tag FLV (idéntico al payload del mensaje RTMP).
     pub data: Bytes,
-    #[cfg_attr(target_os = "windows", expect(dead_code, reason = "Only the macOS output queue reads this metadata"))]
     pub keyframe: bool,
     /// Cabecera de secuencia (SPS/PPS, AudioSpecificConfig) o metadatos.
     pub header: bool,

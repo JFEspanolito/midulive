@@ -11,6 +11,7 @@ pub mod flv_file;
 pub mod gpu;
 pub mod output;
 pub mod preview;
+pub mod recorder;
 #[path = "../../common/engine/rtmp.rs"]
 pub mod rtmp;
 pub mod sys;
