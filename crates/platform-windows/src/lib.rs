@@ -3,7 +3,9 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod private_file;
+mod camera;
 mod window;
+pub use camera::{CameraCapture, CameraInfo, available_cameras};
 pub use window::{WindowCapture, WindowInfo, capture_windows};
 
 use raw_window_handle::{RawWindowHandle, WindowHandle};
