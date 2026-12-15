@@ -1,0 +1,83 @@
+{
+  "schema": "windows-functional-evidence-v1",
+  "scope": "basic Windows live pipeline; not full macOS parity",
+  "baseline": "06ffb34",
+  "profile": "development",
+  "platform": {
+    "os": "Windows 10 Pro 22H2 x86-64",
+    "build": "19045",
+    "gpu": "NVIDIA GeForce GTX 1080"
+  },
+  "automated_tests": {
+    "workspace_passed": 60,
+    "workspace_ignored": 2,
+    "ignored_desktop_probe_explicit": "passed",
+    "ignored_wasapi_probe_explicit": "passed"
+  },
+  "recording_probes": {
+    "source": "primary desktop",
+    "seconds_each": 3,
+    "audio_modes": [
+      "silence",
+      "system",
+      "mic"
+    ],
+    "container": "FLV",
+    "video": "H.264 1280x720",
+    "audio": "AAC 48000 Hz stereo",
+    "ffprobe_exit": 0,
+    "ffmpeg_decode_exit": 0
+  },
+  "local_rtmp_probe": {
+    "destination": "loopback only",
+    "seconds": 5,
+    "source": "primary desktop",
+    "audio": "system",
+    "simultaneous_recording": true,
+    "video_frames": 150,
+    "audio_packets": 235,
+    "client_exit": 0,
+    "receiver_exit": 0,
+    "received_duration_seconds": 5.013,
+    "ffmpeg_decode_exit": 0,
+    "warning": "Receiver logged I/O error when publisher transport closed; media decoded successfully."
+  },
+  "headless_pipeline_sample": {
+    "duration_seconds": 10,
+    "wall_seconds": 10.432,
+    "cpu_seconds": 4.562,
+    "cpu_percent_one_core": 43.74,
+    "video_frames": 300,
+    "audio_packets": 469,
+    "size": "1280x720",
+    "fps": 30,
+    "source": "primary desktop",
+    "audio": "system",
+    "container": "FLV",
+    "exit": 0,
+    "limitations": "Single short development-profile sample, current desktop workload; excludes live control panel. Not a stress test or parity claim."
+  },
+  "preview_smoke": {
+    "presented": 3,
+    "exit": 0
+  },
+  "manual_pending": [
+    "visual UI inspection (native pipe unavailable)",
+    "subjective picture/audio quality",
+    "15-minute A/V drift and sustained resource use",
+    "external live service and RTMPS acceptance",
+    "other hardware and OS variants",
+    "native macOS build and runtime",
+    "release packaging and signing"
+  ],
+  "unsupported_features_document": "../WINDOWS_FUNCTIONAL_TESTS.md#still-unimplemented",
+  "independent_verification": {
+    "initial_blocker": "Two stream-key disclosure routes reproduced using fake credentials and a local responder.",
+    "correction": "Windows warnings omit untrusted server payloads; session key normalization matches RTMP wire normalization.",
+    "regression_tests": "2 failed before fix, 2 passed after fix",
+    "targeted_recheck": "passed both routes; secret absent from stderr and persisted logs",
+    "native_ownership_blockers": 0,
+    "performance_advisory": "1080p60 one-second development-profile probe produced 41 frames; no sustained-rate guarantee.",
+    "mac_runtime": "pending"
+  }
+}

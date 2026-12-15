@@ -1,0 +1,51 @@
+{
+  "workload": "GPU_test_frames",
+  "adapter": "NVIDIA GeForce GTX 1080",
+  "width": 1280,
+  "height": 720,
+  "fps": 60,
+  "target_duration_seconds": 5,
+  "warmup_seconds": 1,
+  "duration_seconds": 5.0041326,
+  "frames_generated": 293,
+  "frames_presented": 293,
+  "presented_fps": 58.55160592666949,
+  "frame_interval_ms": {
+    "samples": 292,
+    "p50": 16.695,
+    "p95": 17.4497,
+    "p99": 18.7733
+  },
+  "submit_wall_ms": {
+    "samples": 293,
+    "p50": 0.1192,
+    "p95": 0.23709999999999998,
+    "p99": 0.45830000000000004
+  },
+  "gpu_work_ms": null,
+  "skipped_ticks": 8,
+  "pool_capacity": 3,
+  "pool_exhaustions": 0,
+  "texture_allocations_during_measurement": 0,
+  "native_frames_rendered": 293,
+  "cpu_percent_one_core": 7.806048145087122,
+  "initial_resources": {
+    "cpu_time_100ns": 5312500,
+    "working_set_bytes": 59047936,
+    "private_bytes": 117288960,
+    "gpu_local_usage_bytes": 46809088
+  },
+  "final_resources": {
+    "cpu_time_100ns": 9218750,
+    "working_set_bytes": 59203584,
+    "private_bytes": 117248000,
+    "gpu_local_usage_bytes": 46809088
+  },
+  "gpu_utilization_percent": null,
+  "av_drift_ms": null,
+  "dropped_interval_samples": 0,
+  "dropped_submit_samples": 0,
+  "dropped_gpu_samples": 0,
+  "clock_regressions": 0,
+  "counter_regressions": 0
+}

@@ -5,18 +5,83 @@
 //! los frameworks del sistema) vive en `crates/platform`, tras APIs seguras.
 #![forbid(unsafe_code)]
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[path = "common/i18n.rs"]
 #[macro_use]
 mod i18n;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[path = "common/stream_platform.rs"]
+mod stream_platform;
+// The full editor model also backs the Windows parity tests.
+#[cfg(any(target_os = "macos", all(target_os = "windows", test)))]
+#[cfg_attr(
+    all(target_os = "windows", test),
+    expect(dead_code, reason = "Parity tests load the editor model without the macOS UI and output consumers")
+)]
+#[path = "common/config.rs"]
 mod config;
+#[cfg(any(target_os = "macos", all(target_os = "windows", test)))]
+#[path = "common/editing.rs"]
+mod editing;
+#[cfg(target_os = "macos")]
+#[path = "backend_mac/engine/mod.rs"]
 mod engine;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[path = "common/logging.rs"]
 mod logging;
+#[cfg(target_os = "macos")]
+#[path = "common/oauth.rs"]
+mod oauth;
+#[cfg(target_os = "macos")]
+#[path = "common/obs_import.rs"]
 mod obs_import;
+#[cfg(target_os = "macos")]
+#[path = "backend_mac/selftest.rs"]
 mod selftest;
+#[cfg(target_os = "macos")]
+#[path = "common/twitch/mod.rs"]
 mod twitch;
+#[cfg(target_os = "macos")]
+#[path = "backend_mac/update.rs"]
 mod update;
+#[cfg(target_os = "macos")]
+#[path = "common/youtube/mod.rs"]
 mod youtube;
+#[cfg(target_os = "macos")]
+#[path = "common/ui/mod.rs"]
 mod ui;
 
+#[cfg(target_os = "windows")]
+#[path = "backend_windows/engine/mod.rs"]
+mod windows_engine;
+#[cfg(target_os = "windows")]
+#[path = "backend_windows/performance.rs"]
+mod windows_performance;
+#[cfg(target_os = "windows")]
+#[path = "backend_windows/bootstrap.rs"]
+mod windows_bootstrap;
+#[cfg(target_os = "windows")]
+#[path = "backend_windows/live.rs"]
+mod windows_live;
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn main() {
+    compile_error!("Midulive has no backend for this target.");
+}
+
+#[cfg(target_os = "windows")]
+fn main() {
+    logging::init();
+    i18n::apply(i18n::Language::System);
+    if let Err(error) = windows_bootstrap::run() {
+        log::error!("Windows startup failed: {error:#}");
+        logging::flush();
+        std::process::exit(1);
+    }
+    logging::flush();
+}
+
+#[cfg(target_os = "macos")]
 fn main() {
     // WebKit (fuentes de navegador) usa en este proceso su propio asignador, cuyo
     // hilo de limpieza suspende periódicamente todos los hilos (también los de
@@ -40,15 +105,15 @@ fn main() {
         platform::process::sysctl_string("machdep.cpu.brand_string").unwrap_or_default(),
     );
     let args: Vec<String> = std::env::args().collect();
-    if args.iter().any(|a| a == update::FINISH_FLAG) {
+    if flag(&args, update::FINISH_FLAG) {
         let code = update::finish(&args);
         logging::flush();
         std::process::exit(code);
     }
-    if args.iter().any(|a| a == "--import-obs") {
+    if flag(&args, "--import-obs") {
         std::process::exit(obs_import::cli(&args));
     }
-    if args.iter().any(|a| a == "--selftest") {
+    if flag(&args, "--selftest") {
         // La prueba corre en un hilo; el principal atiende el run loop como en la app real
         // (AVFoundation lo necesita para entregar muestras).
         std::thread::spawn(move || std::process::exit(selftest::run(&args)));
@@ -63,8 +128,21 @@ fn main() {
     ui::run();
 }
 
+/// ¿Está la opción `name` entre los argumentos?
+#[cfg(target_os = "macos")]
+fn flag(args: &[String], name: &str) -> bool {
+    args.iter().any(|a| a == name)
+}
+
+/// El valor de la opción `name` (el argumento que la sigue).
+#[cfg(target_os = "macos")]
+fn arg_value(args: &[String], name: &str) -> Option<String> {
+    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
+}
+
 /// Reemplaza el proceso por el mismo ejecutable, con los mismos argumentos y
 /// `key=value` en el entorno. Sólo vuelve si no se pudo (y se sigue sin ella).
+#[cfg(target_os = "macos")]
 fn relaunch_with_env(key: &str, value: &str) {
     use std::os::unix::process::CommandExt;
     let Ok(exe) = std::env::current_exe() else { return };
