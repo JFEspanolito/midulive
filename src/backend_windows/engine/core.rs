@@ -1,4 +1,6 @@
 //! A single-owner capture/codec session. Native COM objects never cross threads.
+#[allow(dead_code)]
+pub mod enhanced_session;
 use super::{
     audio::{AacEncoder, AudioControls, AudioMixer, WasapiCapture},
     devices::{CameraCapture, DesktopCapture, WindowCapture, WindowInfo},

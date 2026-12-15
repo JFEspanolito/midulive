@@ -22,4 +22,5 @@ pub mod voice;
 
 pub mod audio;
 pub mod devices;
+pub mod enhanced;
 pub mod video_encoder;
