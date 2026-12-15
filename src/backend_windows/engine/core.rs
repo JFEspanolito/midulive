@@ -21,6 +21,7 @@ use std::{
 pub enum Source {
     Desktop,
     Test,
+    Blank,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AudioSource {
@@ -308,7 +309,9 @@ fn run_session(
                         .unwrap_or_default()
                 } else {
                     // Moving bars make frozen/incorrect timestamps visible in decoded test media.
-                    fill_test_pattern(&mut test_frame, options.width, tick);
+                    if options.source == Source::Test {
+                        fill_test_pattern(&mut test_frame, options.width, tick);
+                    }
                     if let Some(preview) = preview {
                         let current = pts_ns / 100_000_000;
                         if preview_tick != Some(current) {

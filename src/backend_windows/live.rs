@@ -1,4 +1,13 @@
-//! Basic Windows live controls with local device and recording-path preferences.
+//! Windows studio with the common editor theme and native capture session.
+#[path = "../common/ui/theme.rs"]
+mod theme;
+#[path = "layout.rs"]
+mod layout;
+#[path = "editor.rs"]
+mod editor;
+#[path = "output.rs"]
+mod output;
+use theme::palette;
 #[path = "settings.rs"]
 mod settings;
 use settings::LiveSettings;
@@ -131,12 +140,12 @@ fn render_preview_image(frame: &platform_windows::CapturedVideo) -> Result<Arc<R
     Ok(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
 }
 
-fn dock_panel(title: &'static str, width: f32, body: impl IntoElement) -> Div {
+fn dock_panel(title: &'static str, width: f32, gap: f32, compact: bool, body: Div) -> Div {
     div().w(px(width)).h_full().flex_none().flex().flex_col().min_h_0()
         .bg(rgb(0x15171c)).border_r_1().border_color(rgb(0x30343c))
-        .child(div().h(px(28.)).flex_none().px_3().flex().items_center()
-            .bg(rgb(0x1a1d23)).text_xs().font_semibold().child(title))
-        .child(div().flex_1().min_h_0().p_2().overflow_y_scrollbar().child(body))
+        .when(!compact, |el| el.child(div().h(px(28.)).flex_none().px_3().flex().items_center()
+            .bg(rgb(0x1a1d23)).text_xs().font_semibold().child(title)))
+        .child(div().flex_1().min_h_0().w_full().p(px(gap)).overflow_y_scrollbar().child(body.w_full().gap(px(gap))))
 }
 
 enum PanelMessage {
@@ -174,14 +183,18 @@ impl PanelMessage {
 }
 
 struct LivePanel {
+    editor: editor::Editor,
+    active_tab: usize,
+    show_video: bool,
+    focus_preview: bool,
     server: Entity<InputState>,
     key: Entity<InputState>,
     recording: Entity<InputState>,
-    source: Source,
     quality: SessionOptions,
     audio_devices: Vec<platform_windows::AudioDeviceInfo>,
     displays: Vec<platform_windows::DisplayInfo>,
     session: Option<Session>,
+    output_mode: Option<output::OutputMode>,
     message: PanelMessage,
     language: Language,
     settings_path: Option<std::path::PathBuf>,
@@ -196,6 +209,7 @@ struct LivePanel {
 }
 impl LivePanel {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.observe_window_bounds(window, |_, _, cx| cx.notify()).detach();
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -215,6 +229,8 @@ impl LivePanel {
                             };
                             if !state.running {
                                 session.join();
+                                this.session = None;
+                                this.output_mode = None;
                             }
                             cx.notify();
                         }
@@ -278,6 +294,10 @@ impl LivePanel {
             slider
         });
         let mut panel = Self {
+            editor: editor::Editor::new(quality.display_device.clone(), window, cx),
+            active_tab: 0,
+            show_video: true,
+            focus_preview: false,
             server,
             key: cx.new(|cx| {
                 InputState::new(window, cx)
@@ -285,11 +305,11 @@ impl LivePanel {
                     .masked(true)
             }),
             recording,
-            source: Source::Desktop,
             quality,
             audio_devices,
             displays,
             session: None,
+            output_mode: None,
             message,
             settings_path,
             audio_sliders,
@@ -324,7 +344,7 @@ impl LivePanel {
     fn refresh_preview(&mut self, cx: &mut Context<Self>) {
         let running = self.session.as_ref().is_some_and(|session| session.status().running);
         if !running {
-            let key = (self.source, self.quality.display_device.clone(), self.quality.width, self.quality.height);
+            let key = (self.editor.capture(), self.quality.display_device.clone(), self.quality.width, self.quality.height);
             if self.preview_key.as_ref() != Some(&key) {
                 self.preview = None;
                 self.preview_key = Some(key.clone());
@@ -405,38 +425,19 @@ impl LivePanel {
         if let Err(error) = result { self.message = PanelMessage::AutoError(error.to_string()); }
         cx.notify();
     }
-    fn start(&mut self, cx: &mut Context<Self>) {
-        let server = self.server.read(cx).value().trim().to_string();
-        let recording = self.recording.read(cx).value().trim().to_string();
-        let options = SessionOptions {
-            source: self.source,
-            server: (!server.is_empty()).then_some(server),
-            key: self.key.read(cx).value().to_string(),
-            recording: (!recording.is_empty()).then(|| recording.into()),
-            ..self.quality.clone()
-        };
-        // Release the standalone duplication owner before the recording session takes capture.
-        self.preview = None;
-        self.preview_key = None;
-        self.preview_generation = 0;
-        self.preview_error = None;
-        match Session::start_with_preview(options) {
-            Ok(session) => {
-                self.session = Some(session);
-                self.message = PanelMessage::Starting;
-            }
-            Err(error) => self.message = PanelMessage::Stopped(error.to_string()),
-        }
-        cx.notify();
-    }
 }
 impl Render for LivePanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let running = self.session.as_ref().is_some_and(|s| s.status().running);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let status = self.session.as_ref().map(Session::status);
+        let running = status.as_ref().is_some_and(|s| s.running);
+        let badge = status.filter(|s| s.running).zip(self.output_mode)
+            .map(|(s, mode)| mode.badge(s.elapsed_ms / 1000));
+        let viewport = window.viewport_size();
+        let layout = layout::Layout::new(viewport.width.into(), viewport.height.into());
         let selected_language = self.language;
         let weak = cx.entity().downgrade();
         let language = Button::new("language").label(selected_language.label())
-            .text_color(rgb(0x000000)).dropdown_caret(true)
+            .dropdown_caret(true)
             .dropdown_menu(move |mut menu, _, _| {
                 for language in Language::ALL {
                     let weak = weak.clone();
@@ -447,28 +448,6 @@ impl Render for LivePanel {
                 }
                 menu
             });
-        let key_page = stream_key_page(self.server.read(cx).value().as_ref());
-        let get_stream_key = Button::new("get-stream-key").label(tr("Obtener mi clave", "Get my Stream Key"))
-            .w(px(190.)).flex_none().text_color(rgb(0x000000)).disabled(key_page.is_none())
-            .on_click(move |_, _, cx| {
-                if let Some(page) = key_page { cx.open_url(page); }
-            });
-        let server = self.server.clone();
-        let popular_streams = Button::new("popular-streams").label(tr("Plataformas populares", "Popular streams"))
-            .text_color(rgb(0x000000)).dropdown_caret(true).disabled(running).w(px(190.)).flex_none()
-            .dropdown_menu(move |mut menu, _, _| {
-                for platform in Platform::ALL {
-                    let url = platform.default_server();
-                    let server = server.clone();
-                    menu = menu.item(PopupMenuItem::new(platform.label()).on_click(move |_, window, cx| {
-                        server.update(cx, |state, cx| {
-                            state.set_value(url, window, cx);
-                            state.set_placeholder(if url.is_empty() { tr("Pega la URL del servidor de tu plataforma de transmisión", "Paste the server URL from your streaming platform") } else { tr("Servidor RTMP", "RTMP server") }, window, cx);
-                        });
-                    }));
-                }
-                menu
-            });
         let audio_select = |input: bool| {
             let selected = if input { self.quality.input_device.clone() } else { self.quality.output_device.clone() };
             let devices: Vec<_> = self.audio_devices.iter().filter(|device| device.input == input).cloned().collect();
@@ -476,7 +455,7 @@ impl Render for LivePanel {
                 .unwrap_or_else(|| if selected.is_some() { tr("Dispositivo no disponible", "Unavailable device").into() } else { tr("Desactivado", "Off").into() });
             let weak = cx.entity().downgrade();
             Button::new(if input { "audio-input" } else { "audio-output" }).w_full()
-                .label(label).text_color(rgb(0x000000)).dropdown_caret(true).disabled(running)
+                .label(label).dropdown_caret(true).disabled(running)
                 .dropdown_menu(move |mut menu, _, _| {
                     let off_weak = weak.clone();
                     menu = menu.item(PopupMenuItem::new(tr("Desactivado", "Off")).checked(selected.is_none()).on_click(move |_, _, cx| {
@@ -512,12 +491,12 @@ impl Render for LivePanel {
                 div().flex_1().h(px(7.)).bg(rgb(0x303846))
                     .child(div().h_full().w(relative(peak.clamp(0.0, 1.0))).bg(rgb(if peak >= 1.0 { 0xe25353 } else { 0x47c98a })))
             }));
-            div().flex_1().flex().flex_col().gap_1()
-                .child(div().flex().gap_2().items_center()
+            div().flex().flex_col().gap_1()
+                .child(div().flex().gap_1().justify_between().items_center()
                     .child(if source == 0 { tr("Entrada", "Input") } else { tr("Salida", "Output") })
                     .child(format!("{:.0}%", control.gain * 100.0))
                     .child(Button::new(("audio-mute", source)).label(if control.muted { tr("Activar sonido", "Unmute") } else { tr("Silenciar", "Mute") })
-                        .text_color(rgb(0x000000)).disabled(!enabled)
+                        .disabled(!enabled)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let mut controls = this.quality.audio_controls;
                             controls.sources[source].muted = !controls.sources[source].muted;
@@ -527,33 +506,8 @@ impl Render for LivePanel {
                 .child(meter)
                 .child(div().text_xs().child(if peak >= 1.0 { tr("Saturación", "Clipping") } else if peak == 0.0 { tr("Sin señal", "No signal") } else { "" }))
         }).collect::<Vec<_>>();
-        let selected = self.quality.display_device.clone();
-        let display_label = self.displays.iter().find(|display| selected.as_ref().map_or(display.primary, |name| *name == display.device_name))
-            .map(|display| format!("{} · {}×{}", display.device_name, display.width, display.height))
-            .unwrap_or_else(|| tr("Escritorio (no disponible)", "Desktop (unavailable)").into());
-        let displays = self.displays.clone();
-        let source_kind = self.source;
         let weak = cx.entity().downgrade();
-        let source = Button::new("source").w_full().min_w_0().text_color(rgb(0x000000))
-            .label(if source_kind == Source::Test { tr("Fuente: Patrón de prueba", "Source: Test pattern").into() } else { trf!("Fuente: {display_label}", "Source: {display_label}") })
-            .dropdown_caret(true).disabled(running)
-            .dropdown_menu(move |mut menu, _, _| {
-                for display in &displays {
-                    let weak = weak.clone();
-                    let name = display.device_name.clone();
-                    let checked = source_kind == Source::Desktop && selected.as_ref().map_or(display.primary, |selected| *selected == name);
-                    menu = menu.item(PopupMenuItem::new(format!("{} · {}×{}{}{}", name, display.width, display.height, if display.primary { tr(" (Principal)", " (Primary)") } else { "" }, if display.rotated { tr(" (Rotada)", " (Rotated)") } else { "" }))
-                        .checked(checked).on_click(move |_, _, cx| {
-                            weak.update(cx, |this, cx| { this.source = Source::Desktop; this.quality.display_device = Some(name.clone()); this.save_settings(cx); cx.notify(); }).ok();
-                        }));
-                }
-                let weak = weak.clone();
-                menu.item(PopupMenuItem::new(tr("Patrón de prueba", "Test pattern")).checked(source_kind == Source::Test).on_click(move |_, _, cx| {
-                    weak.update(cx, |this, cx| { this.source = Source::Test; cx.notify(); }).ok();
-                }))
-            });
-        let weak = cx.entity().downgrade();
-        let resolution = Button::new("video-resolution").w_full().text_color(rgb(0x000000))
+        let resolution = Button::new("video-resolution").w_full()
             .label(format!("{}×{}", self.quality.width, self.quality.height)).dropdown_caret(true).disabled(running)
             .dropdown_menu(move |mut menu, _, _| {
                 for (width, height) in [(1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)] {
@@ -569,7 +523,7 @@ impl Render for LivePanel {
                 menu
             });
         let weak = cx.entity().downgrade();
-        let fps = Button::new("video-fps").w_full().text_color(rgb(0x000000))
+        let fps = Button::new("video-fps").w_full()
             .label(self.quality.fps.to_string()).dropdown_caret(true).disabled(running)
             .dropdown_menu(move |mut menu, _, _| {
                 for fps in [15, 30, 60] {
@@ -581,7 +535,7 @@ impl Render for LivePanel {
                 menu
             });
         let weak = cx.entity().downgrade();
-        let bitrate = Button::new("video-bitrate").w_full().text_color(rgb(0x000000))
+        let bitrate = Button::new("video-bitrate").w_full()
             .label(format!("{} Mbps", self.quality.video_bitrate / 1_000_000)).dropdown_caret(true).disabled(running)
             .dropdown_menu(move |mut menu, _, _| {
                 for mbps in BITRATE_MBPS {
@@ -597,56 +551,95 @@ impl Render for LivePanel {
             .child(audio_input).child(audio_controls.next().unwrap())
             .child(div().h(px(1.)).bg(rgb(0x30343c)))
             .child(audio_output).child(audio_controls.next().unwrap())
+            .child(div().flex().items_center().gap_2().text_xs()
+                .child(tr("Salida máster", "Master output"))
+                .child(div().flex_1().h(px(7.)).bg(rgb(0x303846))
+                    .child(div().h_full().w(relative(if running { self.mix_peak.clamp(0., 1.) } else { 0. }))
+                        .bg(if self.mix_peak >= 1. { palette::live() } else { palette::ok() }))))
             .when(running && self.mix_peak >= 1.0, |el| el.child(div().text_xs().text_color(rgb(0xe25353)).child(tr("La mezcla satura: reduce la ganancia", "Mix clipping: lower gain"))));
-        let destinations = div().flex().flex_col().gap_2()
-            .child(div().text_xs().child(tr("Servidor RTMP", "RTMP server")))
-            .child(div().flex().gap_2().items_center()
-                .child(div().flex_1().min_w_0().child(Input::new(&self.server).text_color(rgb(0x000000)).disabled(running)))
-                .child(popular_streams))
-            .child(div().text_xs().child(tr("Clave de transmisión", "Stream key")))
-            .child(div().flex().gap_2().items_center()
-                .child(div().flex_1().min_w_0().child(Input::new(&self.key).text_color(rgb(0x000000)).disabled(running)))
-                .child(get_stream_key));
-        let controls = div().flex().flex_col().gap_2()
-            .child(div().text_xs().child(tr("Archivo FLV opcional", "Optional FLV file")))
-            .child(Input::new(&self.recording).text_color(rgb(0x000000)).disabled(running))
-            .child(Button::new("start-live").w_full().primary().label(tr("Iniciar", "Start")).disabled(running)
-                .on_click(cx.listener(|this,_,_,cx|this.start(cx))))
-            .child(Button::new("stop-live").w_full().label(tr("Detener y finalizar", "Stop and finish recording")).text_color(rgb(0x000000)).disabled(!running)
-                .on_click(cx.listener(|this,_,_,cx|{if let Some(session)=&this.session{session.request_stop();}this.message=PanelMessage::Stopping;cx.notify();})))
-            .child(div().text_xs().child(tr("Usa un nombre nuevo para cada grabación.", "Use a new filename for each recording.")));
-        let scenes = div().flex().flex_col().gap_2()
-            .child(div().p_2().rounded_md().bg(rgb(0x283449)).child(tr("Captura", "Capture")))
-            .child(div().text_xs().child(tr("Editor de escenas pendiente", "Scene editor pending")));
-        let sources = div().flex().flex_col().gap_2().child(source)
-            .child(div().text_xs().child(tr("Captura el monitor seleccionado. Mantén el contenido privado fuera de esa pantalla.", "Captures the selected monitor. Keep private content off that display.")));
-        let preview = if let Some(error) = &self.preview_error {
+        let (scenes, sources) = self.scene_panels(running, cx);
+        let (destinations, controls) = self.output_panels(running, cx);
+        let preview = if self.editor.capture() == Source::Blank {
+            div().size_full().flex().items_center().justify_center().text_color(rgb(0x8b93a7))
+                .when(!running, |el| el.child(tr("Escena sin fuentes visibles", "No visible sources in this scene")))
+                .into_any_element()
+        } else if let Some(error) = &self.preview_error {
             div().flex().size_full().items_center().justify_center().p_4().child(trf!("Previsualización no disponible: {error}", "Preview unavailable: {error}")).into_any_element()
         } else if let Some(image) = &self.preview_image {
             img(image.clone()).size_full().object_fit(ObjectFit::Contain).into_any_element()
         } else {
             div().flex().size_full().items_center().justify_center().child(tr("Preparando la previsualización...", "Preparing preview...")).into_any_element()
         };
-        div().size_full().flex().flex_col().bg(rgb(0x101217)).text_color(rgb(0xe4eaf2))
-            .child(div().h(px(40.)).flex_none().px_3().flex().items_center().justify_between().bg(rgb(0x1a1d23))
-                .child(div().font_semibold().child(tr("Midulive / Captura", "Midulive / Capture")))
-                .child(div().flex().gap_3().items_center()
-                    .child(format!("{}×{} · {} FPS · {} Mbps", self.quality.width, self.quality.height, self.quality.fps, self.quality.video_bitrate / 1_000_000))
-                    .child(language)))
-            .child(div().flex_1().min_h(px(180.)).p_4().child(div().size_full().overflow_hidden().bg(rgb(0x000000)).child(preview)))
-            .child(div().flex_none().grid().grid_cols(7).gap_2().items_center().px_4().py_2().bg(rgb(0x1a1d23))
-                .child(tr("Resolución", "Resolution")).child(resolution)
-                .child("FPS").child(fps)
-                .child(tr("Tasa de bits", "Bitrate")).child(bitrate)
-                .child(Button::new("auto-setup").label(tr("Autoajuste", "Auto setup")).text_color(rgb(0x000000)).disabled(running)
-                    .on_click(cx.listener(|this, _, _, cx| this.auto_setup(cx)))))
-            .child(div().h(px(320.)).flex_none().flex().overflow_x_scrollbar()
-                .child(dock_panel(tr("ESCENAS", "SCENES"), 160., scenes))
-                .child(dock_panel(tr("FUENTES", "SOURCES"), 200., sources))
-                .child(dock_panel(tr("MEZCLADOR", "MIXER"), 260., mixer))
-                .child(dock_panel(tr("DESTINOS", "DESTINATIONS"), 440., destinations))
-                .child(dock_panel(tr("CONTROLES", "CONTROLS"), 240., controls)))
-            .child(div().h(px(28.)).flex_none().px_3().flex().items_center().overflow_hidden().text_sm().bg(rgb(0x1a1d23)).child(self.message.text()))
+        let titles = [
+            tr("ESCENAS", "SCENES"), tr("FUENTES", "SOURCES"),
+            tr("MEZCLADOR", "MIXER"), tr("DESTINOS", "DESTINATIONS"),
+            tr("CONTROLES", "CONTROLS"),
+        ];
+        let tabs = div().flex().w_full().flex_none().gap_1().p_1()
+            .children(titles.iter().enumerate().map(|(index, title)| {
+                Button::new(("studio-tab", index)).flex_1().min_w_0().label(*title)
+                    .when(self.active_tab == index, |button| button.primary())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.active_tab = index;
+                        cx.notify();
+                    }))
+            }));
+        let panels = [scenes, sources, mixer, destinations, controls]
+            .into_iter().enumerate()
+            .filter(|(index, _)| !layout.compact || *index == self.active_tab)
+            .map(|(index, body)| dock_panel(titles[index], layout.widths[index], layout.gap, layout.compact, body));
+        let dock = div().flex_none().flex().flex_col().h(px(layout.dock)).w_full()
+            .bg(palette::panel()).border_t_1().border_color(rgb(0x24272f))
+            .when(layout.compact, |el| el.child(tabs))
+            .child(div().flex().flex_1().w_full().min_h_0().children(panels));
+
+        let video = div().flex_none().flex().items_center().gap(px(layout.gap)).px_3()
+            .h(px(48.)).bg(palette::panel_header())
+            .when(layout.width >= 940., |el| el.child(tr("Resolución", "Resolution")))
+            .child(div().flex_1().min_w_0().child(resolution))
+            .child("FPS").child(div().flex_1().min_w_0().child(fps))
+            .when(layout.width >= 940., |el| el.child(tr("Tasa de bits", "Bitrate")))
+            .child(div().flex_1().min_w_0().child(bitrate))
+            .child(Button::new("auto-setup").flex_1().label(tr("Autoajuste", "Auto setup")).disabled(running)
+                .on_click(cx.listener(|this, _, _, cx| this.auto_setup(cx))));
+        let quality = format!("{}×{}  ·  {} FPS  ·  {} Mbps", self.quality.width, self.quality.height, self.quality.fps,
+            self.quality.video_bitrate / 1_000_000);
+        let header = div().h(px(40.)).flex_none().px_3().flex().gap(px(layout.gap)).items_center()
+            .bg(rgb(0x111318))
+            .child(div().font_semibold().text_color(palette::accent()).child("Midulive"))
+            .child("/")
+            .child(div().flex_1().min_w_0().truncate().child(self.editor.active_name()))
+            .when_some(badge, |el, text| el.child(div().text_xs().font_semibold().text_color(palette::live()).child(text)))
+            .when(layout.width >= 980., |el| el.child(div().text_sm().child(quality)))
+            .child(Button::new("studio-video").label(tr("Vídeo", "Video"))
+                .when(self.show_video, |b| b.primary())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.show_video = !this.show_video;
+                    cx.notify();
+                })))
+            .child(Button::new("studio-focus").label(if self.focus_preview {
+                tr("Mostrar paneles", "Show panels")
+            } else { tr("Solo vista previa", "Preview only") })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.focus_preview = !this.focus_preview;
+                    cx.notify();
+                })))
+            .child(language);
+        let status = div().h(px(28.)).flex_none().px_3().flex().gap_2().items_center()
+            .text_sm().bg(palette::panel_header())
+            .child(div().size(px(8.)).rounded_full().bg(if running { palette::live() } else { palette::ok() }))
+            .child(div().flex_1().min_w_0().overflow_x_scrollbar()
+                .child(div().whitespace_nowrap().child(self.message.text())))
+            .when(running, |el| el.child(Button::new("status-stop")
+                .label(tr("Detener", "Stop")).danger().h(px(24.))
+                .on_click(cx.listener(|this, _, _, cx| this.stop_output(cx)))));
+        div().size_full().flex().flex_col().bg(palette::stage()).text_color(rgb(0xe6e8ee))
+            .child(header)
+            .child(div().flex_1().min_h_0().p(px(layout.gap * 1.6))
+                .child(div().size_full().overflow_hidden().bg(rgb(0x000000)).child(preview)))
+            .when(self.show_video, |el| el.child(video))
+            .when(!self.focus_preview, |el| el.child(dock))
+            .child(status)
     }
 }
 
@@ -657,13 +650,20 @@ pub fn run_panel() -> Result<()> {
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
-            let bounds = Bounds::centered(None, size(px(1320.), px(860.)), cx);
+            theme::apply_theme(cx);
+            let mut initial = size(px(1320.), px(860.));
+            if let Some(display) = cx.primary_display() {
+                let available = display.visible_bounds().size;
+                initial.width = initial.width.min(available.width * 0.96).max(px(720.));
+                initial.height = initial.height.min(available.height * 0.92).max(px(540.));
+            }
+            let bounds = Bounds::centered(None, initial, cx);
             let opened = gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(size(px(1200.), px(760.))),
+                    window_min_size: Some(size(px(720.), px(540.))),
                     titlebar: Some(TitlebarOptions {
-                        title: Some("Midulive - Windows live".into()),
+                        title: Some("Midulive".into()),
                         ..Default::default()
                     }),
                     ..Default::default()

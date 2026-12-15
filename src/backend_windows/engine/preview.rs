@@ -25,13 +25,18 @@ impl PreviewCapture {
                 let mut desktop = if source == Source::Desktop {
                     Some(DesktopCapture::for_display(display.as_deref()).context("Preview display unavailable")?)
                 } else { None };
-                let mut pixels = if source == Source::Test { vec![0; width as usize * height as usize * 4] } else { Vec::new() };
+                let mut pixels = if desktop.is_none() { vec![0; width as usize * height as usize * 4] } else { Vec::new() };
                 let mut tick = 0;
                 loop {
                     if *worker_stop.0.lock().unwrap_or_else(|p| p.into_inner()) { break; }
                     if let Some(desktop) = &mut desktop {
                         if let Some(frame) = desktop.capture()? { worker_frames.publish(Arc::new(frame)); }
                     } else {
+                        if source == Source::Blank {
+                            for pixel in pixels.chunks_exact_mut(4) { pixel[3] = 255; }
+                            worker_frames.publish(Arc::new(CapturedVideo { bgra: pixels, width, height, stride: width as usize * 4 }));
+                            break;
+                        }
                         fill_test_pattern(&mut pixels, width, tick);
                         worker_frames.publish(Arc::new(CapturedVideo { bgra: pixels.clone(), width, height, stride: width as usize * 4 }));
                         tick += 1;
@@ -79,6 +84,13 @@ pub fn fill_test_pattern(pixels: &mut [u8], width: u32, tick: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hidden_source_publishes_black_without_opening_a_display() {
+        let preview = PreviewCapture::start(Source::Blank, Some("missing".into()), 320, 180).unwrap();
+        let (frame, _) = preview.frames.wait_newer(0, Duration::from_secs(2)).unwrap();
+        assert!(frame.bgra.chunks_exact(4).all(|pixel| pixel == [0, 0, 0, 255]));
+    }
 
     #[test]
     fn preview_is_bounded_updates_and_stops_without_outputs() {
