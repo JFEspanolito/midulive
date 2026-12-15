@@ -137,10 +137,16 @@ pub(crate) fn mapped_pixel_len(width: u32, height: u32, pitch: usize) -> Result<
 
 /// Primary desktop capture, bound to the creating thread and immediate context.
 /// Secure desktops and protected content are not supported.
+/// GPU-resident BGRA8 texture acquired from `DesktopCapture`.
+#[derive(Clone)]
+pub struct GpuBgraFrame(pub(crate) ID3D11Texture2D);
+
 pub struct DesktopCapture {
     duplication: IDXGIOutputDuplication,
     staging: Option<ID3D11Texture2D>,
     staging_dimensions: (u32, u32),
+    gpu_copy: Option<ID3D11Texture2D>,
+    gpu_copy_dimensions: (u32, u32),
     context: ID3D11DeviceContext,
     device: ID3D11Device,
     width: u32,
@@ -176,7 +182,7 @@ impl DesktopCapture {
                 &adapter,
                 D3D_DRIVER_TYPE_UNKNOWN,
                 HMODULE::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
                 Some(&[D3D_FEATURE_LEVEL_11_0]),
                 D3D11_SDK_VERSION,
                 Some(&mut device),
@@ -201,6 +207,8 @@ impl DesktopCapture {
                 duplication,
                 staging: None,
                 staging_dimensions: (0, 0),
+                gpu_copy: None,
+                gpu_copy_dimensions: (0, 0),
                 context,
                 device,
                 _thread: PhantomData,
@@ -210,6 +218,88 @@ impl DesktopCapture {
 
     pub fn dimensions(&self) -> (u32, u32) {
         (self.width, self.height)
+    }
+
+    pub fn device(&self) -> &ID3D11Device {
+        &self.device
+    }
+
+    pub fn context(&self) -> &ID3D11DeviceContext {
+        &self.context
+    }
+
+    pub fn rotation_degrees(&self) -> u32 {
+        match self.rotation {
+            DXGI_MODE_ROTATION_ROTATE90 => 90,
+            DXGI_MODE_ROTATION_ROTATE180 => 180,
+            DXGI_MODE_ROTATION_ROTATE270 => 270,
+            _ => 0,
+        }
+    }
+
+    /// Nonblocking GPU-resident acquisition. Copies the acquired DXGI surface into a reusable
+    /// `D3D11_USAGE_DEFAULT` BGRA8 texture on the same device without CPU readback.
+    pub fn capture_gpu_frame(&mut self) -> Result<Option<GpuBgraFrame>> {
+        self.capture_gpu_texture().map(|opt| opt.map(GpuBgraFrame))
+    }
+
+    /// Copies a `GpuBgraFrame` back to CPU memory (e.g., for preview display).
+    pub fn readback_gpu_frame(&mut self, frame: &GpuBgraFrame) -> Result<CapturedVideo> {
+        self.readback_gpu_texture(&frame.0)
+    }
+
+    /// Nonblocking GPU-resident acquisition. Copies the acquired DXGI surface into a reusable
+    /// `D3D11_USAGE_DEFAULT` BGRA8 texture on the same device without CPU readback.
+    pub fn capture_gpu_texture(&mut self) -> Result<Option<ID3D11Texture2D>> {
+        let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+        let mut resource = None;
+        // SAFETY: live duplication interface, valid output slots, zero timeout.
+        match unsafe {
+            self.duplication
+                .AcquireNextFrame(0, &mut info, &mut resource)
+        } {
+            Ok(()) => {}
+            Err(error) if error.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(None),
+            Err(error) if error.code() == DXGI_ERROR_ACCESS_LOST => {
+                *self = Self::for_display(Some(&self.device_name))?;
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        }
+        let _release = AcquiredFrame(self.duplication.clone());
+        let texture = resource
+            .ok_or_else(|| Error::from_hresult(E_FAIL))?
+            .cast::<ID3D11Texture2D>()?;
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        // SAFETY: the acquired resource remains live until _release drops after CopyResource.
+        unsafe { texture.GetDesc(&mut desc) };
+        if desc.Width == 0 || desc.Height == 0 || desc.Width > 16384 || desc.Height > 16384 {
+            return Err(Error::from_hresult(E_INVALIDARG));
+        }
+        if self.gpu_copy.is_none() || self.gpu_copy_dimensions != (desc.Width, desc.Height) {
+            let copy_desc = D3D11_TEXTURE2D_DESC {
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: (D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE).0 as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+                ..desc
+            };
+            let mut copy = None;
+            // SAFETY: descriptor creates a GPU-only texture on the same D3D11 device.
+            unsafe {
+                self.device
+                    .CreateTexture2D(&copy_desc, None, Some(&mut copy))?
+            };
+            self.gpu_copy = copy;
+            self.gpu_copy_dimensions = (desc.Width, desc.Height);
+        }
+        let copy = self
+            .gpu_copy
+            .as_ref()
+            .ok_or_else(|| Error::from_hresult(E_FAIL))?;
+        // SAFETY: both textures belong to `self.device` with identical format and dimensions.
+        unsafe { self.context.CopyResource(copy, &texture) };
+        Ok(Some(copy.clone()))
     }
 
     /// Nonblocking acquisition. `None` means no changed desktop frame is ready.
@@ -235,6 +325,13 @@ impl DesktopCapture {
         let texture = resource
             .ok_or_else(|| Error::from_hresult(E_FAIL))?
             .cast::<ID3D11Texture2D>()?;
+        let frame = self.readback_gpu_texture(&texture)?;
+        Ok(Some(frame))
+    }
+
+    /// Copies a GPU BGRA8 texture on `self.device` to an owned CPU `CapturedVideo` (used for preview
+    /// or software fallback).
+    pub fn readback_gpu_texture(&mut self, texture: &ID3D11Texture2D) -> Result<CapturedVideo> {
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         // SAFETY: the acquired resource remains live until _release drops after CPU copy completes.
         unsafe { texture.GetDesc(&mut desc) };
@@ -265,7 +362,7 @@ impl DesktopCapture {
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
         // SAFETY: same-device resources with identical dimensions/format. Map waits for ordered copy.
         unsafe {
-            self.context.CopyResource(staging, &texture);
+            self.context.CopyResource(staging, texture);
             self.context
                 .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
         }
@@ -284,7 +381,7 @@ impl DesktopCapture {
         let frame = frame?;
         self.width = frame.width;
         self.height = frame.height;
-        Ok(Some(frame))
+        Ok(frame)
     }
 }
 

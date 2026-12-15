@@ -5,6 +5,8 @@ use std::{marker::PhantomData, mem::ManuallyDrop, rc::Rc};
 use windows::{
     Win32::{
         Foundation::{E_FAIL, E_INVALIDARG, RPC_E_CHANGED_MODE},
+        Graphics::Direct3D11::ID3D11Texture2D,
+        Graphics::Direct3D11::ID3D11Device,
         Media::MediaFoundation::*,
         System::{Com::*, Variant::*},
     },
@@ -16,6 +18,30 @@ pub struct EncodedVideo {
     pub data: Vec<u8>,
     pub pts_ns: u64,
     pub keyframe: bool,
+}
+
+/// Discovered H.264 encoder transform capability.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VideoEncoderInfo {
+    pub name: String,
+    pub hardware: bool,
+}
+
+/// Lists available H.264 hardware encoders followed by the built-in software encoder.
+pub fn available_video_encoders() -> Result<Vec<VideoEncoderInfo>> {
+    let _runtime = MediaRuntime::new()?;
+    let mut encoders = enumerate_hardware_h264_activates()?
+        .into_iter()
+        .map(|(name, _)| VideoEncoderInfo {
+            name,
+            hardware: true,
+        })
+        .collect::<Vec<_>>();
+    encoders.push(VideoEncoderInfo {
+        name: "Microsoft H.264 Software Encoder".to_string(),
+        hardware: false,
+    });
+    Ok(encoders)
 }
 
 struct MediaRuntime {
@@ -56,13 +82,17 @@ impl Drop for MediaRuntime {
     }
 }
 
-/// Thread-bound synchronous encoder. Baseline profile forbids B-picture reordering.
+/// Thread-bound H.264 encoder supporting both software and D3D11-backed hardware MFTs.
 pub struct VideoEncoder {
     transform: IMFTransform,
+    event_generator: Option<IMFMediaEventGenerator>,
+    _device_manager: Option<IMFDXGIDeviceManager>,
     output_buffer: Option<IMFMediaBuffer>,
     width: u32,
     height: u32,
     fps: u32,
+    hardware: bool,
+    encoder_name: String,
     nv12: Vec<u8>,
     sequence: Option<Vec<u8>>,
     sps: Vec<u8>,
@@ -74,7 +104,42 @@ pub struct VideoEncoder {
 
 impl VideoEncoder {
     /// Bitrate is expressed in bits per second. Only even, bounded output dimensions are accepted.
+    /// Uses the built-in software H.264 encoder.
     pub fn new(width: u32, height: u32, fps: u32, bitrate: u32) -> Result<Self> {
+        Self::new_internal(width, height, fps, bitrate, None)
+    }
+
+    /// Creates an encoder that prefers a D3D11 hardware H.264 MFT (NVENC, QSV, AMF) sharing
+    /// `capture`'s D3D11 device, falling back to software H.264 if unavailable.
+    pub fn new_with_capture(
+        width: u32,
+        height: u32,
+        fps: u32,
+        bitrate: u32,
+        capture: Option<&crate::desktop::DesktopCapture>,
+    ) -> Result<Self> {
+        Self::new_internal(width, height, fps, bitrate, capture.map(|c| c.device()))
+    }
+
+    /// Creates an encoder that prefers a D3D11 hardware H.264 MFT (NVENC, QSV, AMF) on `device`
+    /// and falls back to the software encoder if no hardware MFT can be initialized.
+    pub fn new_with_device(
+        width: u32,
+        height: u32,
+        fps: u32,
+        bitrate: u32,
+        device: Option<&ID3D11Device>,
+    ) -> Result<Self> {
+        Self::new_internal(width, height, fps, bitrate, device)
+    }
+
+    fn new_internal(
+        width: u32,
+        height: u32,
+        fps: u32,
+        bitrate: u32,
+        device: Option<&ID3D11Device>,
+    ) -> Result<Self> {
         if width < 16
             || height < 16
             || width > 3840
@@ -87,46 +152,53 @@ impl VideoEncoder {
             return Err(Error::from_hresult(E_INVALIDARG));
         }
         let runtime = MediaRuntime::new()?;
+        if let Some(d3d11_device) = device {
+            if let Ok(activates) = enumerate_hardware_h264_activates() {
+                for (name, activate) in activates {
+                    if let Ok((transform, event_generator, device_manager)) =
+                        init_hardware_transform(&activate, d3d11_device, width, height, fps, bitrate)
+                    {
+                        let mut encoder = Self {
+                            transform,
+                            event_generator,
+                            _device_manager: Some(device_manager),
+                            output_buffer: None,
+                            width,
+                            height,
+                            fps,
+                            hardware: true,
+                            encoder_name: name,
+                            nv12: Vec::new(),
+                            sequence: None,
+                            sps: Vec::new(),
+                            pps: Vec::new(),
+                            last_pts: None,
+                            finished: false,
+                            _runtime: runtime,
+                        };
+                        encoder.read_sequence_type();
+                        return Ok(encoder);
+                    }
+                    // SAFETY: release unused activate state on failed MFT probe.
+                    let _ = unsafe { activate.ShutdownObject() };
+                }
+            }
+        }
+
         // SAFETY: COM/MF are initialized and all references remain owned on this thread.
         let transform: IMFTransform =
             unsafe { CoCreateInstance(&CMSH264EncoderMFT, None, CLSCTX_INPROC_SERVER)? };
-        let codec: ICodecAPI = transform.cast()?;
-        // SAFETY: UInt32 variants contain no borrowed pointer or allocation. Static codec options
-        // are set before media negotiation. Baseline plus zero B pictures keeps PTS and DTS equal.
-        unsafe {
-            codec.SetValue(&CODECAPI_AVEncCommonRateControlMode, &uint_variant(0))?;
-            codec.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &uint_variant(bitrate))?;
-            codec.SetValue(&CODECAPI_AVEncMPVGOPSize, &uint_variant(fps * 2))?;
-            codec.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &uint_variant(0))?;
-        }
-        // SAFETY: media types hold only validated integer attributes and known GUIDs. The H.264 MFT
-        // requires its output type before its NV12 input type.
-        unsafe {
-            let output = MFCreateMediaType()?;
-            set_video_type(&output, &MFVideoFormat_H264, width, height, fps)?;
-            output.SetUINT32(&MF_MT_AVG_BITRATE, bitrate)?;
-            output.SetUINT32(&MF_MT_MPEG2_PROFILE, 66)?;
-            transform.SetOutputType(0, &output, 0)?;
-            let input = MFCreateMediaType()?;
-            set_video_type(&input, &MFVideoFormat_NV12, width, height, fps)?;
-            input.SetUINT32(&MF_MT_DEFAULT_STRIDE, width)?;
-            input.SetUINT32(&MF_MT_SAMPLE_SIZE, width * height * 3 / 2)?;
-            input.SetUINT32(&MF_MT_FIXED_SIZE_SAMPLES, 1)?;
-            input.SetUINT32(&MF_MT_ALL_SAMPLES_INDEPENDENT, 1)?;
-            transform.SetInputType(0, &input, 0)?;
-            if let Ok(attributes) = transform.GetAttributes() {
-                // This is a latency hint, not a claim of hardware acceleration.
-                let _ = attributes.SetUINT32(&MF_LOW_LATENCY, 1);
-            }
-            transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
-            transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
-        }
+        configure_h264_transform(&transform, width, height, fps, bitrate)?;
         let mut encoder = Self {
             transform,
+            event_generator: None,
+            _device_manager: None,
             output_buffer: None,
             width,
             height,
             fps,
+            hardware: false,
+            encoder_name: "Microsoft H.264 Software Encoder".to_string(),
             nv12: vec![0; width as usize * height as usize * 3 / 2],
             sequence: None,
             sps: Vec::new(),
@@ -137,6 +209,14 @@ impl VideoEncoder {
         };
         encoder.read_sequence_type();
         Ok(encoder)
+    }
+
+    pub fn is_hardware(&self) -> bool {
+        self.hardware
+    }
+
+    pub fn encoder_name(&self) -> &str {
+        &self.encoder_name
     }
 
     pub fn sequence_header(&self) -> Option<Vec<u8>> {
@@ -172,6 +252,54 @@ impl VideoEncoder {
         self.encode_pixels(&frame.bgra, frame.width, frame.height, frame.stride, pts_ns)
     }
 
+    /// Encode a `GpuNv12Frame` directly through Media Foundation without CPU pixel readback.
+    pub fn encode_gpu_nv12(
+        &mut self,
+        frame: &crate::gpu_processor::GpuNv12Frame,
+        pts_ns: u64,
+    ) -> Result<Vec<EncodedVideo>> {
+        self.encode_nv12_texture(&frame.0, pts_ns)
+    }
+
+    /// Encode a GPU-resident `NV12` `ID3D11Texture2D` directly through Media Foundation
+    /// without CPU pixel readback.
+    pub fn encode_nv12_texture(
+        &mut self,
+        texture: &ID3D11Texture2D,
+        pts_ns: u64,
+    ) -> Result<Vec<EncodedVideo>> {
+        self.validate_pts(pts_ns)?;
+        // SAFETY: `texture` is a valid D3D11 texture; `MFCreateDXGISurfaceBuffer` retains
+        // a COM reference on it for the lifetime of the sample.
+        let sample = unsafe {
+            let buffer = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, texture, 0, false)?;
+            let length = if let Ok(buf2d) = buffer.cast::<IMF2DBuffer>() {
+                buf2d.GetContiguousLength()?
+            } else {
+                self.width * self.height * 3 / 2
+            };
+            buffer.SetCurrentLength(length)?;
+            let sample = MFCreateSample()?;
+            sample.AddBuffer(&buffer)?;
+            sample.SetSampleTime((pts_ns / 100) as i64)?;
+            sample.SetSampleDuration((10_000_000 / self.fps) as i64)?;
+            sample
+        };
+        self.submit_sample(&sample, pts_ns)
+    }
+
+    fn validate_pts(&self, pts_ns: u64) -> Result<()> {
+        if self.finished
+            || self
+                .last_pts
+                .is_some_and(|previous| pts_ns / 100 <= previous / 100)
+            || pts_ns / 100 > i64::MAX as u64
+        {
+            return Err(Error::from_hresult(E_INVALIDARG));
+        }
+        Ok(())
+    }
+
     fn encode_pixels(
         &mut self,
         pixels: &[u8],
@@ -180,13 +308,10 @@ impl VideoEncoder {
         stride: usize,
         pts_ns: u64,
     ) -> Result<Vec<EncodedVideo>> {
-        if self.finished
-            || self
-                .last_pts
-                .is_some_and(|previous| pts_ns / 100 <= previous / 100)
-            || pts_ns / 100 > i64::MAX as u64
-        {
-            return Err(Error::from_hresult(E_INVALIDARG));
+        self.validate_pts(pts_ns)?;
+        if self.nv12.is_empty() {
+            self.nv12
+                .resize(self.width as usize * self.height as usize * 3 / 2, 0);
         }
         bgra_to_nv12(
             pixels,
@@ -216,14 +341,51 @@ impl VideoEncoder {
             sample.SetSampleDuration((10_000_000 / self.fps) as i64)?;
             sample
         };
+        self.submit_sample(&sample, pts_ns)
+    }
+
+    fn submit_sample(&mut self, sample: &IMFSample, pts_ns: u64) -> Result<Vec<EncodedVideo>> {
         let mut output = Vec::new();
+        if self.event_generator.is_some() {
+            // Asynchronous hardware MFTs require waiting for METransformNeedInput before ProcessInput.
+            for _ in 0..512 {
+                let event = {
+                    let generator = self
+                        .event_generator
+                        .as_ref()
+                        .ok_or_else(|| Error::from_hresult(E_FAIL))?;
+                    // SAFETY: valid IMFMediaEventGenerator; blocking wait until the MFT requests input or emits output.
+                    unsafe { generator.GetEvent(MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(0))? }
+                };
+                // SAFETY: valid IMFMediaEvent returned by GetEvent.
+                let event_type = unsafe { event.GetType()? };
+                match event_type {
+                    x if x == METransformNeedInput.0 as u32 => {
+                        // SAFETY: MFT just signaled METransformNeedInput for stream 0.
+                        unsafe { self.transform.ProcessInput(0, sample, 0)? };
+                        self.last_pts = Some(pts_ns);
+                        self.drain_async_nonblocking(&mut output)?;
+                        return Ok(output);
+                    }
+                    x if x == METransformHaveOutput.0 as u32 => {
+                        output.extend(self.collect_single_output()?);
+                    }
+                    _ => {}
+                }
+            }
+            return Err(Error::new(
+                E_FAIL,
+                "Async hardware encoder did not request input within bound",
+            ));
+        }
+
         // SAFETY: synchronous transform owns/reference-counts the sample until consumed.
-        match unsafe { self.transform.ProcessInput(0, &sample, 0) } {
+        match unsafe { self.transform.ProcessInput(0, sample, 0) } {
             Ok(()) => {}
             Err(error) if error.code() == MF_E_NOTACCEPTING => {
                 output.extend(self.collect_output()?);
                 // SAFETY: same valid sample and stream; the previous output was drained once.
-                unsafe { self.transform.ProcessInput(0, &sample, 0)? };
+                unsafe { self.transform.ProcessInput(0, sample, 0)? };
             }
             Err(error) => return Err(error),
         }
@@ -237,14 +399,37 @@ impl VideoEncoder {
             return Ok(Vec::new());
         }
         self.finished = true;
-        // SAFETY: synchronous end-of-stream and drain messages for this initialized transform.
+        // SAFETY: end-of-stream and drain messages for this initialized transform.
         unsafe {
             self.transform
                 .ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0)?;
             self.transform
                 .ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0)?;
         }
-        let output = self.collect_output()?;
+        let mut output = Vec::new();
+        if self.event_generator.is_some() {
+            for _ in 0..512 {
+                let event = {
+                    let generator = self
+                        .event_generator
+                        .as_ref()
+                        .ok_or_else(|| Error::from_hresult(E_FAIL))?;
+                    // SAFETY: valid IMFMediaEventGenerator; wait for remaining output or drain complete.
+                    unsafe { generator.GetEvent(MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(0))? }
+                };
+                // SAFETY: valid IMFMediaEvent returned by GetEvent.
+                let event_type = unsafe { event.GetType()? };
+                match event_type {
+                    x if x == METransformHaveOutput.0 as u32 => {
+                        output.extend(self.collect_single_output()?);
+                    }
+                    x if x == METransformDrainComplete.0 as u32 => break,
+                    _ => {}
+                }
+            }
+        } else {
+            output = self.collect_output()?;
+        }
         // SAFETY: all pending output was drained before notifying end of streaming.
         unsafe {
             self.transform
@@ -253,10 +438,41 @@ impl VideoEncoder {
         Ok(output)
     }
 
+    fn drain_async_nonblocking(&mut self, output: &mut Vec<EncodedVideo>) -> Result<()> {
+        for _ in 0..64 {
+            let event = {
+                let generator = self
+                    .event_generator
+                    .as_ref()
+                    .ok_or_else(|| Error::from_hresult(E_FAIL))?;
+                // SAFETY: non-blocking poll using MF_EVENT_FLAG_NO_WAIT.
+                match unsafe { generator.GetEvent(MF_EVENT_FLAG_NO_WAIT) } {
+                    Ok(event) => event,
+                    Err(error) if error.code() == MF_E_NO_EVENTS_AVAILABLE => return Ok(()),
+                    Err(error) => return Err(error),
+                }
+            };
+            // SAFETY: valid IMFMediaEvent.
+            let event_type = unsafe { event.GetType()? };
+            if event_type == METransformHaveOutput.0 as u32 {
+                output.extend(self.collect_single_output()?);
+            }
+        }
+        Ok(())
+    }
+
+    fn collect_single_output(&mut self) -> Result<Vec<EncodedVideo>> {
+        self.collect_output_bounded(1)
+    }
+
     fn collect_output(&mut self) -> Result<Vec<EncodedVideo>> {
+        self.collect_output_bounded(256)
+    }
+
+    fn collect_output_bounded(&mut self, max_iterations: usize) -> Result<Vec<EncodedVideo>> {
         let mut frames = Vec::new();
         // A bounded encoder drain prevents a defective transform from trapping the session forever.
-        for _ in 0..256 {
+        for _ in 0..max_iterations {
             // SAFETY: stream zero is configured. Allocate caller storage only when requested by MFT.
             let sample = unsafe {
                 let info = self.transform.GetOutputStreamInfo(0)?;
@@ -378,6 +594,9 @@ impl VideoEncoder {
                 keyframe,
             });
         }
+        if max_iterations == 1 {
+            return Ok(frames);
+        }
         Err(Error::new(
             E_FAIL,
             "H.264 output drain exceeded its safety bound",
@@ -430,6 +649,143 @@ impl VideoEncoder {
             self.sequence = Some(config);
         }
     }
+}
+
+fn enumerate_hardware_h264_activates() -> Result<Vec<(String, IMFActivate)>> {
+    let output_type = MFT_REGISTER_TYPE_INFO {
+        guidMajorType: MFMediaType_Video,
+        guidSubtype: MFVideoFormat_H264,
+    };
+    let mut activates_ptr: *mut Option<IMFActivate> = std::ptr::null_mut();
+    let mut count = 0u32;
+    // SAFETY: MF is initialized by the caller; `activates_ptr` is freed via CoTaskMemFree below.
+    unsafe {
+        MFTEnumEx(
+            MFT_CATEGORY_VIDEO_ENCODER,
+            MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
+            None,
+            Some(&output_type),
+            &mut activates_ptr,
+            &mut count,
+        )?;
+    }
+    let mut result = Vec::new();
+    if !activates_ptr.is_null() && count > 0 {
+        // SAFETY: MFTEnumEx allocated `count` Option<IMFActivate> slots with CoTaskMemAlloc.
+        let slice = unsafe { std::slice::from_raw_parts_mut(activates_ptr, count as usize) };
+        for slot in slice {
+            if let Some(activate) = slot.take() {
+                let name = activate_friendly_name(&activate)
+                    .unwrap_or_else(|| "Hardware H.264 Encoder".to_string());
+                result.push((name, activate));
+            }
+        }
+        // SAFETY: every slot was moved out above; free the CoTaskMemAlloc array itself.
+        unsafe { CoTaskMemFree(Some(activates_ptr as *const _)) };
+    }
+    Ok(result)
+}
+
+fn activate_friendly_name(activate: &IMFActivate) -> Option<String> {
+    // SAFETY: valid IMFActivate; length query followed by exact-sized UTF-16 buffer.
+    unsafe {
+        let length = activate
+            .GetStringLength(&MFT_FRIENDLY_NAME_Attribute)
+            .ok()?;
+        let mut buf = vec![0u16; length as usize + 1];
+        let mut written = 0u32;
+        activate
+            .GetString(&MFT_FRIENDLY_NAME_Attribute, &mut buf, Some(&mut written))
+            .ok()?;
+        let end = (written as usize).min(buf.len());
+        Some(String::from_utf16_lossy(&buf[..end]))
+    }
+}
+
+fn init_hardware_transform(
+    activate: &IMFActivate,
+    d3d11_device: &ID3D11Device,
+    width: u32,
+    height: u32,
+    fps: u32,
+    bitrate: u32,
+) -> Result<(
+    IMFTransform,
+    Option<IMFMediaEventGenerator>,
+    IMFDXGIDeviceManager,
+)> {
+    // SAFETY: MF and COM are initialized on this thread; `activate` produces an IMFTransform.
+    let transform: IMFTransform = unsafe { activate.ActivateObject()? };
+    let mut is_async = false;
+    // SAFETY: read transform attributes and unlock asynchronous MFTs when required.
+    unsafe {
+        if let Ok(attributes) = transform.GetAttributes() {
+            if attributes.GetUINT32(&MF_TRANSFORM_ASYNC).unwrap_or(0) != 0 {
+                attributes.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1)?;
+                is_async = true;
+            }
+        }
+    }
+    let mut reset_token = 0u32;
+    let mut device_manager = None;
+    // SAFETY: valid D3D11 device reference; MFCreateDXGIDeviceManager creates an owned manager.
+    unsafe {
+        MFCreateDXGIDeviceManager(&mut reset_token, &mut device_manager)?;
+        let device_manager = device_manager.ok_or_else(|| Error::from_hresult(E_FAIL))?;
+        device_manager.ResetDevice(d3d11_device, reset_token)?;
+        transform.ProcessMessage(
+            MFT_MESSAGE_SET_D3D_MANAGER,
+            device_manager.as_raw() as usize,
+        )?;
+        configure_h264_transform(&transform, width, height, fps, bitrate)?;
+        let event_generator = if is_async {
+            Some(transform.cast::<IMFMediaEventGenerator>()?)
+        } else {
+            None
+        };
+        Ok((transform, event_generator, device_manager))
+    }
+}
+
+fn configure_h264_transform(
+    transform: &IMFTransform,
+    width: u32,
+    height: u32,
+    fps: u32,
+    bitrate: u32,
+) -> Result<()> {
+    if let Ok(codec) = transform.cast::<ICodecAPI>() {
+        // SAFETY: UInt32 variants contain no borrowed pointer or allocation. Static codec options
+        // are set before media negotiation. Baseline plus zero B pictures keeps PTS and DTS equal.
+        unsafe {
+            let _ = codec.SetValue(&CODECAPI_AVEncCommonRateControlMode, &uint_variant(0));
+            let _ = codec.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &uint_variant(bitrate));
+            let _ = codec.SetValue(&CODECAPI_AVEncMPVGOPSize, &uint_variant(fps * 2));
+            let _ = codec.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &uint_variant(0));
+        }
+    }
+    // SAFETY: media types hold only validated integer attributes and known GUIDs. The H.264 MFT
+    // requires its output type before its NV12 input type.
+    unsafe {
+        let output = MFCreateMediaType()?;
+        set_video_type(&output, &MFVideoFormat_H264, width, height, fps)?;
+        output.SetUINT32(&MF_MT_AVG_BITRATE, bitrate)?;
+        let _ = output.SetUINT32(&MF_MT_MPEG2_PROFILE, 66);
+        transform.SetOutputType(0, &output, 0)?;
+        let input = MFCreateMediaType()?;
+        set_video_type(&input, &MFVideoFormat_NV12, width, height, fps)?;
+        input.SetUINT32(&MF_MT_DEFAULT_STRIDE, width)?;
+        input.SetUINT32(&MF_MT_SAMPLE_SIZE, width * height * 3 / 2)?;
+        input.SetUINT32(&MF_MT_FIXED_SIZE_SAMPLES, 1)?;
+        input.SetUINT32(&MF_MT_ALL_SAMPLES_INDEPENDENT, 1)?;
+        transform.SetInputType(0, &input, 0)?;
+        if let Ok(attributes) = transform.GetAttributes() {
+            let _ = attributes.SetUINT32(&MF_LOW_LATENCY, 1);
+        }
+        transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
+        transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
+    }
+    Ok(())
 }
 
 fn uint_variant(value: u32) -> VARIANT {
@@ -677,5 +1033,77 @@ mod tests {
         let mut frames = encoder.encode_bgra(&pixels, 160 * 4, 33_333_333).unwrap();
         frames.extend(encoder.finish().unwrap());
         assert!(frames.iter().any(|frame| frame.pts_ns == 33_333_300));
+    }
+
+    #[test]
+    fn enumerates_encoders_and_encodes_d3d11_nv12_texture() {
+        use windows::Win32::Graphics::{
+            Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_0},
+            Direct3D11::*,
+            Dxgi::Common::*,
+        };
+        let encoders = available_video_encoders().unwrap();
+        assert!(
+            encoders.iter().any(|e| !e.hardware),
+            "software fallback encoder must always be listed"
+        );
+        let mut device = None;
+        let mut context = None;
+        // SAFETY: creating a local hardware D3D11 device for test validation.
+        let created = unsafe {
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                windows::Win32::Foundation::HMODULE::default(),
+                D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                Some(&[D3D_FEATURE_LEVEL_11_0]),
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )
+        };
+        if created.is_err() {
+            // Headless environments without a hardware D3D11 adapter cannot test GPU textures.
+            return;
+        }
+        let device = device.unwrap();
+        let mut encoder =
+            VideoEncoder::new_with_device(320, 180, 30, 1_000_000, Some(&device)).unwrap();
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: 320,
+            Height: 180,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_NV12,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let mut texture = None;
+        // SAFETY: valid NV12 texture descriptor on `device`.
+        unsafe { device.CreateTexture2D(&desc, None, Some(&mut texture)) }.unwrap();
+        let texture = texture.unwrap();
+        let mut frames = Vec::new();
+        for i in 0..5u64 {
+            frames.extend(
+                encoder
+                    .encode_nv12_texture(&texture, i * 33_333_300)
+                    .unwrap(),
+            );
+        }
+        frames.extend(encoder.finish().unwrap());
+        assert_eq!(
+            frames.len(),
+            5,
+            "D3D11 NV12 path ({}) must produce all 5 frames",
+            encoder.encoder_name()
+        );
+        assert!(frames[0].keyframe);
     }
 }

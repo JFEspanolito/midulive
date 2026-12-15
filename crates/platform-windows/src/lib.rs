@@ -75,9 +75,11 @@ pub use audio::{
 };
 pub use audio::{AudioDeviceInfo, CapturedAudio, audio_clock_ns, audio_devices};
 mod desktop;
+mod gpu_processor;
 mod video;
-pub use desktop::{CapturedVideo, DesktopCapture, DisplayInfo, desktop_displays};
-pub use video::{EncodedVideo, VideoEncoder};
+pub use desktop::{CapturedVideo, DesktopCapture, DisplayInfo, GpuBgraFrame, desktop_displays};
+pub use gpu_processor::{GpuNv12Frame, GpuVideoProcessor};
+pub use video::{EncodedVideo, VideoEncoder, VideoEncoderInfo, available_video_encoders};
 
 struct Gpu {
     back_buffer: Option<ID3D11Texture2D>,
