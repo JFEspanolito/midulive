@@ -7,7 +7,10 @@
 //! - Detección de saturación en la entrada: lo que ya llega recortado del micro
 //!   o de la interfaz no se puede reparar, sólo avisar.
 
+#[cfg(target_os = "macos")]
 use super::audio::SAMPLE_RATE;
+#[cfg(target_os = "windows")]
+use platform_windows::AUDIO_SAMPLE_RATE as SAMPLE_RATE;
 use std::collections::VecDeque;
 
 const CHANNELS: usize = 2;

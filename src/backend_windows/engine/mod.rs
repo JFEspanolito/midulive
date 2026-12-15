@@ -15,6 +15,8 @@ pub mod recorder;
 #[path = "../../common/engine/rtmp.rs"]
 pub mod rtmp;
 pub mod sys;
+#[path = "../../common/engine/voice.rs"]
+pub mod voice;
 
 pub mod audio;
 pub mod devices;

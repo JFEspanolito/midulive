@@ -313,6 +313,7 @@ fn run_session(
     output.write(&flv::audio_sequence_header())?;
     let audio_origin_ns = platform_windows::audio_clock_ns()?;
     let mut mixer = AudioMixer::new(audio_origin_ns);
+    mixer.set_voice_processing(true);
     let origin = Instant::now();
     let mut next_tick = 0u64;
     let mut samples = 0u64;

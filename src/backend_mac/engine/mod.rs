@@ -16,6 +16,7 @@ pub mod rtmp;
 pub mod segment;
 pub mod sys;
 pub mod video_encoder;
+#[path = "../../common/engine/voice.rs"]
 pub mod voice;
 
 pub use self::core::{DestStats, Engine, FrameHealth, Stats};
