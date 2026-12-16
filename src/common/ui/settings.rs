@@ -1563,23 +1563,53 @@ impl SettingsView {
                 cx,
             ))
             .child({
-                static CONFIG_PATH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
                 let config_path = crate::config::Config::path();
-                let path_text = CONFIG_PATH
-                    .get_or_init(|| config_path.display().to_string())
-                    .as_str();
-                let reveal = config_path.clone();
+                let config_dir = config_path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+                let main_for_cfg = main.clone();
+                let browse_config = Button::new("browse-config-dir")
+                    .outline()
+                    .small()
+                    .label(tr("Cambiar…", "Change…"))
+                    .on_click(move |_, _, cx| {
+                        let pick = super::pick_path(
+                            cx,
+                            true,
+                            tr("Elegir carpeta de configuración", "Choose configuration folder"),
+                        );
+                        let main_for_cfg = main_for_cfg.clone();
+                        cx.spawn(async move |cx| {
+                            let Some(dir) = pick.await else { return };
+                            if crate::config::Config::set_custom_dir(Some(&dir)).is_ok() {
+                                let _ = main_for_cfg.update(cx, |m, cx| {
+                                    let _ = m.config.save();
+                                    cx.notify();
+                                });
+                            }
+                        })
+                        .detach();
+                    });
+                let open_config = Button::new("reveal-config-path")
+                    .ghost()
+                    .small()
+                    .icon(IconName::FolderOpen)
+                    .tooltip(tr("Abrir carpeta", "Open folder"))
+                    .on_click(move |_, _, cx| cx.open_with_system(&config_dir));
+                let path_box = div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(config_path.display().to_string());
                 group(
                     tr("Configuración", "Configuration"),
                     [row(
                         tr("Archivo de configuración", "Configuration file"),
-                        Some(path_text),
-                        Button::new("reveal-config-path")
-                            .small()
-                            .outline()
-                            .icon(IconName::FolderOpen)
-                            .label(tr("Abrir carpeta", "Open folder"))
-                            .on_click(move |_, _, cx| cx.reveal_path(&reveal)),
+                        Some(tr(
+                            "Puedes mover la carpeta donde se guarda config.json (también mediante MIDULIVE_CONFIG_DIR).",
+                            "You can change the folder where config.json is saved (or set MIDULIVE_CONFIG_DIR).",
+                        )),
+                        h_flex().gap_2().items_center().w(px(340.)).child(path_box).child(browse_config).child(open_config),
                         cx,
                     )],
                     cx,

@@ -1823,6 +1823,35 @@ pub fn use_test_dir(dir: PathBuf) {
 }
 
 impl Config {
+    fn default_dir() -> PathBuf {
+        dirs::config_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("Midulive")
+    }
+
+    fn dir_override_file() -> PathBuf {
+        Self::default_dir().join("config_dir.txt")
+    }
+
+    pub fn set_custom_dir(dir: Option<&std::path::Path>) -> std::io::Result<()> {
+        let marker = Self::dir_override_file();
+        if let Some(parent) = marker.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        match dir {
+            Some(target) => {
+                std::fs::create_dir_all(target)?;
+                std::fs::write(&marker, target.to_string_lossy().as_bytes())?;
+            }
+            None => {
+                if marker.exists() {
+                    std::fs::remove_file(&marker)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn path() -> PathBuf {
         #[cfg(test)]
         if let Some(dir) = THREAD_TEST_DIR.with(|d| d.borrow().clone()) {
@@ -1836,8 +1865,13 @@ impl Config {
         if let Some(dir) = std::env::var_os("MIDULIVE_CONFIG_DIR") {
             return PathBuf::from(dir).join("config.json");
         }
-        let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
-        base.join("Midulive").join("config.json")
+        if let Ok(custom) = std::fs::read_to_string(Self::dir_override_file()) {
+            let trimmed = custom.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed).join("config.json");
+            }
+        }
+        Self::default_dir().join("config.json")
     }
 
     pub fn load() -> Self {
