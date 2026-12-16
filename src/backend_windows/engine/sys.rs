@@ -1,4 +1,5 @@
 //! Monotonic presentation clocks without platform-specific FFI.
+#![allow(dead_code)]
 
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};

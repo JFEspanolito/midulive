@@ -1,4 +1,5 @@
 //! Twitch Enhanced Broadcasting multi-rendition planner and packet interleaver for Windows.
+#![allow(dead_code)]
 use super::flv::MediaPacket;
 use std::collections::VecDeque;
 

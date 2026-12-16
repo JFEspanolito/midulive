@@ -1,4 +1,5 @@
 //! Ordered, bounded session output supporting FLV/MP4 local recording and decoupled RTMP streaming.
+#![allow(dead_code)]
 use super::{
     flv::{MediaPacket, PacketKind, StreamInfo},
     flv_file::FlvWriter,

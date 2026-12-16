@@ -1,4 +1,5 @@
 //! Windows studio with the common editor theme and native capture session.
+#![allow(dead_code)]
 #[path = "../common/ui/theme.rs"]
 mod theme;
 #[path = "layout.rs"]

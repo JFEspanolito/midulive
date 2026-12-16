@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 use super::*;
 use gpui_kit::component::{h_flex, v_flex};
 

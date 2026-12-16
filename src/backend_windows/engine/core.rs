@@ -1,4 +1,5 @@
 //! A single-owner capture/codec session. Native COM objects never cross threads.
+#![allow(dead_code)]
 #[allow(dead_code)]
 pub mod enhanced_session;
 use super::{

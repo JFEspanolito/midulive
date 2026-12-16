@@ -1,4 +1,5 @@
 //! Windows GPU status and diagnostics mirrored from `backend_mac/engine/gpu.rs` for the shared UI.
+#![allow(dead_code)]
 use crate::config::{Canvas, EncoderKind};
 use crate::i18n::tr;
 pub use platform_windows::AdapterInfo;

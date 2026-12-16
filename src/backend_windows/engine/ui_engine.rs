@@ -1,4 +1,5 @@
 //! Mac-mirrored `Engine` facade for `src/common/ui/`, backed by Windows capture, D3D11/HW encode, and `compositor::compose`.
+#![allow(dead_code)]
 use super::{
     compositor,
     devices::{self, CameraCapture, DesktopCapture},

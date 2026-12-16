@@ -1,4 +1,5 @@
 //! Windows browser source lifecycle, health tracking, and offscreen frame slot.
+#![allow(dead_code)]
 use super::capture::FrameSlot;
 use platform_windows::CapturedVideo;
 use std::{

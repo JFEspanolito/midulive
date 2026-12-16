@@ -25,4 +25,5 @@ pub mod enhanced;
 pub mod video_encoder;
 
 pub use output::DestState;
+#[allow(unused_imports)]
 pub use ui_engine::{CanvasBitrate, DestStats, Engine, FrameHealth, Levels, Stats};

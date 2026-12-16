@@ -1,4 +1,5 @@
 //! Windows Twitch alert overlay rasterizer backed by DirectWrite (`TextRasterizer`).
+#![allow(dead_code)]
 use anyhow::Result;
 use platform_windows::{CapturedVideo, TextRasterizer, TextStyle};
 

@@ -3,7 +3,9 @@
 //! Both objects stay on the session thread. The native crate owns COM, native
 //! buffers, conversion and transform lifetime; this application contains no FFI.
 pub use platform_windows::{AacEncoder, WasapiCapture};
-use super::voice::{LIMITER_CEILING, Limiter, VoiceChain};
+use super::voice::{Limiter, VoiceChain};
+#[cfg(test)]
+use super::voice::LIMITER_CEILING;
 
 /// Input (0) and system output (1) controls, matching the Mac 0..2 volume range.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]

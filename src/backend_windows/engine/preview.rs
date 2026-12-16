@@ -1,4 +1,5 @@
 //! Bounded live preview independent of recording and network outputs.
+#![allow(dead_code)]
 use super::{capture::FrameSlot, core::Source, devices::DesktopCapture};
 use anyhow::{Context as _, Result, ensure};
 use platform_windows::CapturedVideo;

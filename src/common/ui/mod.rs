@@ -26,7 +26,7 @@ use crate::config::{Config, Platform};
 use crate::i18n::tr;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _, TitleBar};
+use gpui_kit::component::{Disableable as _, Icon, Sizable as _};
 use gpui_kit::*;
 use std::borrow::Cow;
 use std::path::PathBuf;

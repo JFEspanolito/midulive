@@ -1,4 +1,5 @@
 //! Pure CPU scene foundation; no capture, rasterization, effects, or GPU ownership.
+#![allow(dead_code)]
 pub mod chat_feed;
 pub mod twitch_alerts;
 use crate::config::{Canvas, Countdown, Mask, Scene, Source, SourceKind, contain};

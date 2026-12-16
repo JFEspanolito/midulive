@@ -1,4 +1,5 @@
 //! Windows live-panel preferences. Credentials and output media are never stored here.
+#![allow(dead_code)]
 use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 use std::{io::Write as _, path::{Path, PathBuf}};

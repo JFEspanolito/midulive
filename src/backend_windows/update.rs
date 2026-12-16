@@ -227,6 +227,7 @@ pub fn install_when_closed(_new_app: &Path, _app: &Path) -> Result<()> {
     )
 }
 
+#[allow(dead_code)]
 pub fn verify_sha256(bytes: &[u8], expected_hex: &str) -> bool {
     let expected = expected_hex.trim().to_ascii_lowercase();
     if expected.len() != 64 {

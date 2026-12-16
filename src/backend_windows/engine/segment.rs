@@ -1,4 +1,5 @@
 //! Background segmentation and temporal mask smoothing for Windows camera sources.
+#![allow(dead_code)]
 use platform_windows::CapturedVideo;
 
 /// Temporal alpha-matte smoother that stabilizes static regions across frames.
