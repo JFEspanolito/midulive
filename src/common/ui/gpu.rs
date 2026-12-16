@@ -150,6 +150,8 @@ fn stages(s: &Stats, configured: EncoderKind, cx: &App) -> Div {
     };
     let (composition, composition_level) = match &s.gpu.renderer {
         Renderer::Metal { name, .. } => (format!("Metal · {name}"), Level::Ok),
+        #[cfg(target_os = "windows")]
+        Renderer::D3d11 { adapter } => (format!("D3D11 · {}", adapter.name), Level::Ok),
         Renderer::Pending => (tr("Sin componer todavía", "Not compositing yet").into(), Level::Ok),
         Renderer::Failed => (tr("Sin GPU: no se pudo crear el dispositivo Metal", "No GPU: could not create the Metal device").into(), Level::Bad),
     };

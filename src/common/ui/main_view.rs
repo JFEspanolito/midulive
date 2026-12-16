@@ -2517,7 +2517,10 @@ impl Render for PreviewView {
                             move |_, rects, window, cx| {
                                 for (canvas, rect) in &rects {
                                     if let Some((_, frame)) = frames.iter().find(|(c, _)| c == canvas) {
+                                        #[cfg(target_os = "macos")]
                                         window.paint_surface(*rect, frame.0.clone());
+                                        #[cfg(target_os = "windows")]
+                                        let _ = window.paint_image(*rect, *rect, gpui_kit::Corners::default(), frame.to_render_image(), 0, false);
                                     }
                                 }
                                 if rects.len() > 1 {

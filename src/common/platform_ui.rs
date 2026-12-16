@@ -22,6 +22,8 @@ impl MouseButtonHook {
     pub fn start(_callback: impl FnMut(i64) + Send + 'static) -> Self {
         Self
     }
+    pub fn set_buttons(&self, _buttons: impl Iterator<Item = i64>) {}
+    pub fn set_learning(&self, _learning: bool) {}
 }
 
 pub fn spawn_detached(name: &'static str, f: impl FnOnce() + Send + 'static) {

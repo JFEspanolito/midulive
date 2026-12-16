@@ -259,7 +259,8 @@ impl Render for Preview {
 pub fn run() -> anyhow::Result<()> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     if arguments.is_empty() {
-        return crate::windows_live::run_panel();
+        crate::ui::run();
+        return Ok(());
     }
     if arguments
         .first()

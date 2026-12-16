@@ -54,7 +54,7 @@ mod update;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 #[path = "common/youtube/mod.rs"]
 mod youtube;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 #[path = "common/ui/mod.rs"]
 mod ui;
 
