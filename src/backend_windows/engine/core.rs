@@ -3,7 +3,7 @@
 pub mod enhanced_session;
 use super::{
     audio::{AacEncoder, AudioControls, AudioMixer, WasapiCapture},
-    devices::{CameraCapture, DesktopCapture, WindowCapture, WindowInfo},
+    devices::{CameraCapture, DesktopCapture, NativeWindowInfo, WindowCapture},
     video_encoder::{EncodedVideo, GpuNv12Frame, GpuVideoProcessor, VideoEncoder},
 };
 use super::{flv, output::Output};
@@ -42,7 +42,7 @@ pub struct SessionOptions {
     pub fps: u32,
     pub video_bitrate: u32,
     pub display_device: Option<String>,
-    pub window_target: Option<WindowInfo>,
+    pub window_target: Option<NativeWindowInfo>,
     pub camera_device: Option<String>,
     pub source: Source,
     pub audio: AudioSource,
@@ -115,8 +115,8 @@ impl SessionOptions {
         if let Some(path) = &self.recording {
             ensure!(
                 path.extension()
-                    .is_some_and(|s| s.eq_ignore_ascii_case("flv")),
-                "Recording filename must end in .flv"
+                    .is_some_and(|s| s.eq_ignore_ascii_case("flv") || s.eq_ignore_ascii_case("mp4")),
+                "Recording filename must end in .flv or .mp4"
             );
             ensure!(
                 !path.exists(),

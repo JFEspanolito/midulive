@@ -17,6 +17,15 @@ use std::{
     time::Duration,
 };
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DestState {
+    Connecting,
+    Live,
+    Reconnecting { attempt: u32, error: String },
+    Failed(String),
+    Stopped,
+}
+
 enum LocalRecorder {
     Flv(FlvWriter<BufWriter<File>>),
     Mp4Pending {

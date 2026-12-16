@@ -16,6 +16,13 @@ pub struct Version {
 }
 
 impl Version {
+    pub fn current() -> Self {
+        Self::parse(env!("CARGO_PKG_VERSION")).unwrap_or(Self {
+            numbers: [0, 4, 0],
+            pre: None,
+        })
+    }
+
     pub fn parse(text: &str) -> Option<Self> {
         let text = text.trim().trim_start_matches('v');
         let (core, pre) = match text.split_once('-') {
@@ -65,6 +72,19 @@ pub struct Release {
     sha256_url: String,
 }
 
+impl Release {
+    #[cfg(test)]
+    pub fn sample(version: &str, notes: &str) -> Self {
+        Self {
+            version: Version::parse(version).expect("version"),
+            notes: notes.into(),
+            page: format!("https://github.com/{REPO}/releases/tag/v{version}"),
+            zip_url: String::new(),
+            sha256_url: String::new(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Changes {
     pub version: Version,
@@ -96,6 +116,9 @@ struct GitHubAsset {
 }
 
 pub fn check(current: &Version) -> Result<Option<Release>> {
+    if cfg!(test) {
+        return Ok(None);
+    }
     let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
     let resp = http::request("GET", &url, &[("X-GitHub-Api-Version", "2022-11-28")], http::Body::None)
         .context(tr("No se pudo consultar la última versión", "Could not look up the latest version"))?;
@@ -182,9 +205,9 @@ pub fn take_failure() -> Option<String> {
     None
 }
 
-pub fn clean_leftovers() {}
+pub fn clean_leftovers(_app: &Path) {}
 
-pub fn prepare(_release: &Release, _app: &Path, _progress: &mut dyn FnMut(u64, u64)) -> Result<PathBuf> {
+pub fn prepare(_release: &Release, _app: &Path, _progress: &mut dyn FnMut(u64, Option<u64>)) -> Result<PathBuf> {
     bail!(
         "{}",
         tr(

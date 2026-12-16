@@ -1,7 +1,45 @@
 //! Monotonic presentation clocks without platform-specific FFI.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
+
+#[derive(Clone)]
+pub struct PixelBuffer {
+    frame: Arc<platform_windows::CapturedVideo>,
+}
+
+impl PixelBuffer {
+    pub fn from_captured(frame: Arc<platform_windows::CapturedVideo>) -> Self {
+        Self { frame }
+    }
+
+    pub fn width(&self) -> u32 {
+        self.frame.width
+    }
+
+    pub fn height(&self) -> u32 {
+        self.frame.height
+    }
+
+    pub fn as_bgra(&self) -> &[u8] {
+        &self.frame.bgra
+    }
+
+    pub fn to_render_image(&self) -> Arc<gpui_kit::RenderImage> {
+        let mut rgba = self.frame.bgra.clone();
+        for px in rgba.chunks_exact_mut(4) {
+            px.swap(0, 2);
+            px[3] = 255;
+        }
+        let buf = image::ImageBuffer::<image::Rgba<u8>, Vec<u8>>::from_raw(
+            self.frame.width,
+            self.frame.height,
+            rgba,
+        )
+        .expect("PixelBuffer dimensions match BGRA buffer");
+        Arc::new(gpui_kit::RenderImage::new([image::Frame::new(buf)]))
+    }
+}
 
 /// Shared origin-based frame grid; frame periods are never accumulated.
 pub fn video_ticks(at: Instant, fps: u32) -> (u64, Instant, Instant) {
