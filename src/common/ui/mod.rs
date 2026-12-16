@@ -284,7 +284,17 @@ pub fn run() {
             // El idioma del sistema antes de cargar: una configuración nueva crea
             // su escena por defecto con el nombre en ese idioma.
             crate::i18n::apply(crate::i18n::Language::System);
-            let config = Config::load();
+            #[cfg(target_os = "windows")]
+            let first_launch = !Config::path().exists();
+            let mut config = Config::load();
+            #[cfg(target_os = "windows")]
+            if first_launch {
+                if let Some((w, h, fps)) = crate::engine::devices::auto_setup_video() {
+                    config.video.width = w;
+                    config.video.height = h;
+                    config.video.fps = fps;
+                }
+            }
             crate::i18n::apply(config.ui.language);
             set_menus(cx);
             let bounds = Bounds::centered(None, size(px(1320.), px(860.)), cx);
