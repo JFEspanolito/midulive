@@ -288,18 +288,30 @@ pub fn run() {
             crate::i18n::apply(config.ui.language);
             set_menus(cx);
             let bounds = Bounds::centered(None, size(px(1320.), px(860.)), cx);
+            #[cfg(target_os = "macos")]
+            let window_options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(1040.), px(640.))),
+                titlebar: Some(TitlebarOptions {
+                    // gpui-component coloca los semáforos para una barra de 34 px (y = 9);
+                    // la nuestra es más alta, así que los bajamos para centrarlos.
+                    traffic_light_position: Some(point(px(9.), px(9. + (main_view::TOP_HEIGHT - 34.) / 2.))),
+                    ..TitleBar::title_bar_options()
+                }),
+                ..TitleBar::window_options()
+            };
+            #[cfg(target_os = "windows")]
+            let window_options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(1040.), px(640.))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Midulive".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
             let opened = gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(size(px(1040.), px(640.))),
-                    titlebar: Some(TitlebarOptions {
-                        // gpui-component coloca los semáforos para una barra de 34 px (y = 9);
-                        // la nuestra es más alta, así que los bajamos para centrarlos.
-                        traffic_light_position: Some(point(px(9.), px(9. + (main_view::TOP_HEIGHT - 34.) / 2.))),
-                        ..TitleBar::title_bar_options()
-                    }),
-                    ..TitleBar::window_options()
-                },
+                window_options,
                 cx,
                 |window, cx| cx.new(|cx| main_view::Shell::new(config, window, cx)),
             );

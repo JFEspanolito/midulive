@@ -2040,7 +2040,11 @@ impl Render for TopBar {
                 .child(div().size(px(7.)).rounded_full().bg(color))
                 .child(label)
         };
-        TitleBar::new()
+        #[cfg(target_os = "macos")]
+        let top_bar = TitleBar::new();
+        #[cfg(target_os = "windows")]
+        let top_bar = h_flex().w_full().justify_between().items_center().px_3();
+        top_bar
             .h(px(TOP_HEIGHT))
             .bg(theme.title_bar)
             .border_b_1()
