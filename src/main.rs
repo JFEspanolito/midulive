@@ -29,6 +29,10 @@ mod engine;
 mod logging;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 #[cfg_attr(target_os = "windows", allow(dead_code))]
+#[path = "common/platform_ui.rs"]
+mod platform_ui;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 #[path = "common/oauth.rs"]
 mod oauth;
 #[cfg(target_os = "macos")]

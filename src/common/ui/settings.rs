@@ -1457,7 +1457,7 @@ impl SettingsView {
                     .into_any_element(),
             );
         }
-        let missing_permission = (learning || !bindings.is_empty()) && !::platform::input::has_permission();
+        let missing_permission = (learning || !bindings.is_empty()) && !crate::platform_ui::has_permission();
         let language = m.config.ui.language;
         let languages = crate::i18n::Language::ALL.iter().map(|l| (l.label().to_string(), *l)).collect();
         let hide_notifications = m.config.hide_notifications;
@@ -1521,8 +1521,8 @@ impl SettingsView {
                                     .icon(IconName::ExternalLink)
                                     .label(tr("Dar permiso", "Grant permission"))
                                     .on_click(|_, _, cx| {
-                                        ::platform::input::request_permission();
-                                        cx.open_url(::platform::input::PERMISSION_SETTINGS_URL);
+                                        crate::platform_ui::request_permission();
+                                        cx.open_url(crate::platform_ui::PERMISSION_SETTINGS_URL);
                                     }),
                             ),
                         )

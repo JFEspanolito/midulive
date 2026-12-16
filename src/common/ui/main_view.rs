@@ -192,7 +192,7 @@ pub struct MainView {
     /// Cuentas atrás en marcha en el último tick: al terminar una cambia su botón.
     running_countdowns: Vec<u64>,
     /// Captura de los botones extra del ratón; se crea al asignar el primero.
-    mouse_hook: Option<::platform::input::MouseButtonHook>,
+    mouse_hook: Option<crate::platform_ui::MouseButtonHook>,
     /// Ajustes → Ratón espera a que se pulse el botón que se va a asignar.
     pub mouse_learning: bool,
     /// Escena en pantalla y la anterior, para «volver a la escena de antes».
@@ -330,7 +330,7 @@ impl MainView {
         if !self.probing.swap(true, std::sync::atomic::Ordering::AcqRel) {
             let (engine, slot, probing) = (self.engine.clone(), self.device_probe.clone(), self.probing.clone());
             cx.background_spawn(async move {
-                objc2::rc::autoreleasepool(|_| {
+                crate::platform_ui::with_autorelease_pool(|| {
                     // Sigue al micro elegido cuando se enchufa y vuelve al predeterminado si se desenchufa.
                     engine.check_audio_devices();
                     *slot.lock() = Some((devices::list_microphones(), devices::default_microphone()));
@@ -656,11 +656,11 @@ impl MainView {
     /// antes, sin UUID, lo toman de la pantalla que tienen si está conectada.
     /// No es una edición: no deja paso de deshacer.
     fn sync_displays(&mut self, cx: &mut Context<Self>) {
-        let ids = ::platform::cg::active_displays();
+        let ids = crate::platform_ui::active_displays();
         if ids == self.displays_seen {
             return;
         }
-        let displays: Vec<(u32, String)> = ids.iter().map(|&id| (id, ::platform::cg::display_uuid(id))).collect();
+        let displays: Vec<(u32, String)> = ids.iter().map(|&id| (id, crate::platform_ui::display_uuid(id))).collect();
         self.displays_seen = ids;
         let mut changed = false;
         for source in self.config.scenes.iter_mut().flat_map(|s| &mut s.sources) {
@@ -982,7 +982,7 @@ impl MainView {
         // En los tests no se toca el ratón del sistema.
         if self.mouse_hook.is_none() && wanted && !cfg!(test) {
             let (tx, rx) = async_channel::unbounded::<i64>();
-            self.mouse_hook = Some(::platform::input::MouseButtonHook::start(move |button| {
+            self.mouse_hook = Some(crate::platform_ui::MouseButtonHook::start(move |button| {
                 let _ = tx.try_send(button);
             }));
             cx.spawn(async move |this, cx| {

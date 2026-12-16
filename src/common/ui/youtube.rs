@@ -299,7 +299,7 @@ impl YouTube {
         if let Some(client) = self.client.take() {
             let (access, refresh) = client.tokens();
             // Revocar el refresh token anula también los de acceso.
-            ::platform::process::spawn_detached("youtube-revoke", move || {
+            crate::platform_ui::spawn_detached("youtube-revoke", move || {
                 api::revoke(if refresh.is_empty() { &access } else { &refresh });
             });
         }
