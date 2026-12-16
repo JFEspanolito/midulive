@@ -110,7 +110,13 @@ fn section_lead(ix: usize) -> &'static str {
         0 => tr("Adónde va el directo y con qué clave.", "Where your stream goes, and with which key."),
         1 => tr("Cómo se codifican el vídeo y el audio de la emisión.", "How the stream's video and audio are encoded."),
         2 => tr("Resolución, fotogramas y lienzo vertical.", "Resolution, frame rate and the vertical canvas."),
-        3 => tr("Micrófono y sonido del Mac.", "Microphone and Mac sound."),
+        3 => {
+            if cfg!(target_os = "windows") {
+                tr("Micrófono y sonido del sistema.", "Microphone and system sound.")
+            } else {
+                tr("Micrófono y sonido del Mac.", "Microphone and Mac sound.")
+            }
+        }
         4 => tr("Dónde y con qué calidad se guardan las grabaciones.", "Where recordings go, and at what quality."),
         _ => tr("Idioma, notificaciones y botones del ratón.", "Language, notifications and mouse buttons."),
     }

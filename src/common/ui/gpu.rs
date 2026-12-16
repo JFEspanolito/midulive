@@ -183,8 +183,22 @@ fn stages(s: &Stats, configured: EncoderKind, cx: &App) -> Div {
     let thermal = match s.gpu.thermal {
         Thermal::Nominal => ("Normal", Level::Ok),
         Thermal::Fair => (tr("Algo elevada", "Slightly elevated"), Level::Ok),
-        Thermal::Serious => (tr("Alta: macOS reduce el rendimiento", "High: macOS reduces performance"), Level::Warn),
-        Thermal::Critical => (tr("Crítica: macOS reduce mucho el rendimiento", "Critical: macOS greatly reduces performance"), Level::Bad),
+        Thermal::Serious => (
+            if cfg!(target_os = "windows") {
+                tr("Alta: el sistema reduce el rendimiento", "High: system reduces performance")
+            } else {
+                tr("Alta: macOS reduce el rendimiento", "High: macOS reduces performance")
+            },
+            Level::Warn,
+        ),
+        Thermal::Critical => (
+            if cfg!(target_os = "windows") {
+                tr("Crítica: el sistema reduce mucho el rendimiento", "Critical: system greatly reduces performance")
+            } else {
+                tr("Crítica: macOS reduce mucho el rendimiento", "Critical: macOS greatly reduces performance")
+            },
+            Level::Bad,
+        ),
     };
     v_flex()
         .text_sm()
