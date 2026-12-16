@@ -48,8 +48,10 @@ mod twitch;
 #[cfg(target_os = "macos")]
 #[path = "backend_mac/update.rs"]
 mod update;
+#[cfg(target_os = "windows")]
+#[path = "backend_windows/update.rs"]
+mod update;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-#[cfg_attr(target_os = "windows", allow(dead_code))]
 #[path = "common/youtube/mod.rs"]
 mod youtube;
 #[cfg(target_os = "macos")]
@@ -140,13 +142,13 @@ fn main() {
 }
 
 /// ¿Está la opción `name` entre los argumentos?
-#[cfg(target_os = "macos")]
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 fn flag(args: &[String], name: &str) -> bool {
     args.iter().any(|a| a == name)
 }
 
 /// El valor de la opción `name` (el argumento que la sigue).
-#[cfg(target_os = "macos")]
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 fn arg_value(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
 }

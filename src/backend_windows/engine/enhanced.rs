@@ -4,6 +4,13 @@ use std::collections::VecDeque;
 
 pub const CONFIG_URL: &str = "https://ingest.twitch.tv/api/v3/GetClientConfiguration";
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EnhancedState {
+    Preparing,
+    Active { summary: String, warning: Option<String> },
+    Fallback(String),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VideoCodec {
     H264,
