@@ -512,6 +512,8 @@ pub struct AudioSettings {
     /// y que la voz sature al acercarse o subir el tono).
     pub voice_processing: bool,
     pub system_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_device: Option<String>,
     pub system_volume: f32,
     pub system_muted: bool,
 }
@@ -527,6 +529,7 @@ impl Default for AudioSettings {
             // Desactivado de serie: requiere el permiso de grabación de pantalla y
             // es mejor pedirlo cuando el usuario lo activa, no al primer arranque.
             system_enabled: false,
+            system_device: None,
             system_volume: 1.0,
             system_muted: false,
         }

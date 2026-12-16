@@ -1249,9 +1249,44 @@ impl SettingsView {
                 ],
                 cx,
             ))
-            .child(group(
-                tr("Sonido del Mac", "Mac sound"),
-                [row(
+            .child({
+                #[cfg(target_os = "windows")]
+                let outputs: Vec<(String, Option<String>)> = {
+                    let def = devices::default_output();
+                    let def_label = match &def {
+                        Some(d) => trf!("Predeterminado del sistema ({})", "System default ({})", d.name),
+                        None => tr("Predeterminado del sistema", "System default").into(),
+                    };
+                    let mut list = vec![(def_label, None)];
+                    list.extend(devices::list_outputs().into_iter().map(|d| (d.name, Some(d.id))));
+                    list
+                };
+                #[cfg(target_os = "windows")]
+                let rows = vec![
+                    row(
+                        tr("Audio del sistema", "System audio"),
+                        Some(tr(
+                            "Captura lo que suena en el PC mediante WASAPI loopback. El audio de Midulive se excluye.",
+                            "Captures what plays on the PC via WASAPI loopback. Midulive's own audio is left out.",
+                        )),
+                        Switch::new("system-enabled").checked(audio.system_enabled).on_change(on(main, |m, on: &bool, _, cx| {
+                            m.config.audio.system_enabled = *on;
+                            m.audio_changed(cx);
+                        })),
+                        cx,
+                    ),
+                    row(
+                        tr("Dispositivo de salida", "Output device"),
+                        None,
+                        choice("system-device", main, outputs, audio.system_device.clone(), !audio.system_enabled, |m, v, cx| {
+                            m.config.audio.system_device = v;
+                            m.audio_changed(cx);
+                        }),
+                        cx,
+                    ),
+                ];
+                #[cfg(not(target_os = "windows"))]
+                let rows = [row(
                     tr("Audio del sistema", "System audio"),
                     Some(tr(
                         "Captura lo que suena en el Mac (requiere el permiso de grabación de pantalla). El audio de Midulive se excluye.",
@@ -1262,9 +1297,17 @@ impl SettingsView {
                         m.audio_changed(cx);
                     })),
                     cx,
-                )],
-                cx,
-            ))
+                )];
+                group(
+                    if cfg!(target_os = "windows") {
+                        tr("Sonido del sistema", "System sound")
+                    } else {
+                        tr("Sonido del Mac", "Mac sound")
+                    },
+                    rows,
+                    cx,
+                )
+            })
     }
 
     fn record_tab(&self, cx: &mut Context<Self>) -> Div {

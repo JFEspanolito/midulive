@@ -3608,10 +3608,21 @@ impl Dock {
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .truncate()
-                    .child(tr(
-                        "Todo lo que suena en el Mac (excepto Midulive)",
-                        "Everything playing on the Mac (except Midulive)",
-                    ))
+                    .child(if cfg!(target_os = "windows") {
+                        devices::name_from_unique_id(audio.system_device.as_deref().unwrap_or("")).unwrap_or_else(|| {
+                            tr(
+                                "Todo lo que suena en el PC (excepto Midulive)",
+                                "Everything playing on the PC (except Midulive)",
+                            )
+                            .to_string()
+                        })
+                    } else {
+                        tr(
+                            "Todo lo que suena en el Mac (excepto Midulive)",
+                            "Everything playing on the Mac (except Midulive)",
+                        )
+                        .to_string()
+                    })
                     .into_any_element(),
                 audio.system_enabled,
                 audio.system_muted,

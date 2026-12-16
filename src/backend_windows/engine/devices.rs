@@ -61,9 +61,27 @@ pub fn default_microphone() -> Option<DeviceInfo> {
         .map(|d| DeviceInfo { id: d.id, name: d.name })
 }
 
+pub fn list_outputs() -> Vec<DeviceInfo> {
+    platform_windows::audio_devices()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|d| !d.input)
+        .map(|d| DeviceInfo { id: d.id, name: d.name })
+        .collect()
+}
+
+pub fn default_output() -> Option<DeviceInfo> {
+    platform_windows::audio_devices()
+        .unwrap_or_default()
+        .into_iter()
+        .find(|d| !d.input && d.is_default)
+        .map(|d| DeviceInfo { id: d.id, name: d.name })
+}
+
 pub fn name_from_unique_id(id: &str) -> Option<String> {
     list_microphones()
         .into_iter()
+        .chain(list_outputs())
         .chain(list_cameras())
         .find(|d| d.id == id)
         .map(|d| d.name)

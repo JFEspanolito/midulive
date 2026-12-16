@@ -518,7 +518,13 @@ impl Engine {
             output_device: config
                 .audio
                 .system_enabled
-                .then(|| platform_windows::audio_devices().ok().and_then(|l| l.into_iter().find(|d| !d.input && d.is_default).map(|d| d.id)))
+                .then(|| {
+                    config
+                        .audio
+                        .system_device
+                        .clone()
+                        .or_else(|| devices::default_output().map(|d| d.id))
+                })
                 .flatten(),
             ..Default::default()
         };
