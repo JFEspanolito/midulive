@@ -1356,7 +1356,11 @@ impl SettingsView {
                 .detach();
             },
         ));
-        let reveal = Button::new("reveal-dir").ghost().small().icon(IconName::FolderOpen).tooltip(tr("Abrir en Finder", "Open in Finder")).on_click(
+        let reveal = Button::new("reveal-dir").ghost().small().icon(IconName::FolderOpen).tooltip(if cfg!(target_os = "windows") {
+            tr("Abrir carpeta", "Open folder")
+        } else {
+            tr("Abrir en Finder", "Open in Finder")
+        }).on_click(
             on(&main, |m, _: &ClickEvent, _, cx| cx.open_with_system(std::path::Path::new(&m.config.output.record_dir))),
         );
         let app: &App = cx;
@@ -1539,10 +1543,17 @@ impl SettingsView {
                     ),
                     row(
                         tr("Ocultar las notificaciones", "Hide notifications"),
-                        Some(tr(
-                            "Los avisos de macOS no salen en el directo ni en las grabaciones al capturar la pantalla. Tú los sigues viendo.",
-                            "macOS notifications stay out of your stream and recordings when you capture the screen. You still see them.",
-                        )),
+                        Some(if cfg!(target_os = "windows") {
+                            tr(
+                                "Los avisos del sistema no salen en el directo ni en las grabaciones al capturar la pantalla. Tú los sigues viendo.",
+                                "System notifications stay out of your stream and recordings when you capture the screen. You still see them.",
+                            )
+                        } else {
+                            tr(
+                                "Los avisos de macOS no salen en el directo ni en las grabaciones al capturar la pantalla. Tú los sigues viendo.",
+                                "macOS notifications stay out of your stream and recordings when you capture the screen. You still see them.",
+                            )
+                        }),
                         Switch::new("hide-notifications")
                             .checked(hide_notifications)
                             .on_change(on(main, |m, on: &bool, _, cx| m.set_hide_notifications(*on, cx))),
