@@ -142,3 +142,55 @@ pub fn main_display_id() -> u32 {
         .map(|(idx, _)| (idx + 1) as u32)
         .unwrap_or(1)
 }
+
+pub fn monitor_video_bounds(
+    width: u32,
+    height: u32,
+    refresh_num: u32,
+    refresh_den: u32,
+) -> (u32, u32, u32) {
+    let scale = (3840.0 / width.max(1) as f64)
+        .min(2160.0 / height.max(1) as f64)
+        .min(1.0);
+    let w = (((width as f64 * scale) as u32) & !1).max(2);
+    let h = (((height as f64 * scale) as u32) & !1).max(2);
+    let hz = if refresh_den == 0 || refresh_num <= refresh_den {
+        30.0
+    } else {
+        refresh_num as f64 / refresh_den as f64
+    };
+    let fps = if hz >= 59.0 {
+        60
+    } else if hz >= 29.0 {
+        30
+    } else {
+        15
+    };
+    (w, h, fps)
+}
+
+pub fn auto_setup_video() -> Option<(u32, u32, u32)> {
+    let displays = platform_windows::desktop_displays().ok()?;
+    let primary = displays
+        .iter()
+        .find(|d| d.primary)
+        .or_else(|| displays.first())?;
+    Some(monitor_video_bounds(
+        primary.width,
+        primary.height,
+        primary.refresh_hz,
+        if primary.refresh_hz > 0 { 1 } else { 0 },
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn monitor_video_bounds_caps_4k_and_selects_fps() {
+        assert_eq!(monitor_video_bounds(2560, 1440, 144, 1), (2560, 1440, 60));
+        assert_eq!(monitor_video_bounds(5120, 2880, 60, 1), (3840, 2160, 60));
+        assert_eq!(monitor_video_bounds(1920, 1080, 0, 0), (1920, 1080, 30));
+    }
+}

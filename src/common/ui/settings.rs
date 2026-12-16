@@ -1147,9 +1147,8 @@ impl SettingsView {
                     cx,
                 ))
             })
-            .child(group(
-                tr("Lienzo principal", "Main canvas"),
-                [
+            .child({
+                let mut main_rows = vec![
                     row(
                         tr("Resolución", "Resolution"),
                         Some(tr(
@@ -1179,9 +1178,31 @@ impl SettingsView {
                         ),
                         cx,
                     ),
-                ],
-                cx,
-            ))
+                ];
+                #[cfg(target_os = "windows")]
+                main_rows.push(row(
+                    tr("Ajuste automático", "Auto setup"),
+                    Some(tr(
+                        "Detecta la resolución y los FPS máximos de tu monitor principal.",
+                        "Detects the maximum resolution and FPS of your primary monitor.",
+                    )),
+                    Button::new("video-auto-setup")
+                        .small()
+                        .outline()
+                        .disabled(live)
+                        .label(tr("Detectar del monitor", "Auto setup"))
+                        .on_click(on(main, |m, _: &ClickEvent, _, cx| {
+                            if let Some((w, h, fps)) = devices::auto_setup_video() {
+                                m.config.video.width = w;
+                                m.config.video.height = h;
+                                m.config.video.fps = fps;
+                                m.video_changed(cx);
+                            }
+                        })),
+                    cx,
+                ));
+                group(tr("Lienzo principal", "Main canvas"), main_rows, cx)
+            })
             .child(group(tr("Lienzo vertical", "Vertical canvas"), vertical_rows, cx))
             .child(group(
                 tr("Vista previa", "Preview"),
