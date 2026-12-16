@@ -26,7 +26,7 @@ use crate::config::{Config, Platform};
 use crate::i18n::tr;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _, TitleBar};
+use gpui_kit::component::{Disableable as _, Icon, Sizable as _};
 use gpui_kit::*;
 use std::borrow::Cow;
 use std::path::PathBuf;
@@ -284,22 +284,44 @@ pub fn run() {
             // El idioma del sistema antes de cargar: una configuración nueva crea
             // su escena por defecto con el nombre en ese idioma.
             crate::i18n::apply(crate::i18n::Language::System);
-            let config = Config::load();
+            #[cfg(target_os = "windows")]
+            let first_launch = !Config::path().exists();
+            let mut config = Config::load();
+            #[cfg(target_os = "windows")]
+            if first_launch {
+                if let Some((w, h, fps)) = crate::engine::devices::auto_setup_video() {
+                    config.video.width = w;
+                    config.video.height = h;
+                    config.video.fps = fps;
+                }
+            }
             crate::i18n::apply(config.ui.language);
             set_menus(cx);
             let bounds = Bounds::centered(None, size(px(1320.), px(860.)), cx);
+            #[cfg(target_os = "macos")]
+            let window_options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(1040.), px(640.))),
+                titlebar: Some(TitlebarOptions {
+                    // gpui-component coloca los semáforos para una barra de 34 px (y = 9);
+                    // la nuestra es más alta, así que los bajamos para centrarlos.
+                    traffic_light_position: Some(point(px(9.), px(9. + (main_view::TOP_HEIGHT - 34.) / 2.))),
+                    ..TitleBar::title_bar_options()
+                }),
+                ..TitleBar::window_options()
+            };
+            #[cfg(target_os = "windows")]
+            let window_options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(1040.), px(640.))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Midulive".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
             let opened = gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(size(px(1040.), px(640.))),
-                    titlebar: Some(TitlebarOptions {
-                        // gpui-component coloca los semáforos para una barra de 34 px (y = 9);
-                        // la nuestra es más alta, así que los bajamos para centrarlos.
-                        traffic_light_position: Some(point(px(9.), px(9. + (main_view::TOP_HEIGHT - 34.) / 2.))),
-                        ..TitleBar::title_bar_options()
-                    }),
-                    ..TitleBar::window_options()
-                },
+                window_options,
                 cx,
                 |window, cx| cx.new(|cx| main_view::Shell::new(config, window, cx)),
             );

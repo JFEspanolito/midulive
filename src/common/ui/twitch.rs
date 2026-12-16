@@ -386,7 +386,7 @@ impl Twitch {
         if let Some(client) = self.client.take() {
             let (access, _) = client.tokens();
             let client_id = client.client_id.clone();
-            ::platform::process::spawn_detached("twitch-revoke", move || api::revoke(&client_id, &access));
+            crate::platform_ui::spawn_detached("twitch-revoke", move || api::revoke(&client_id, &access));
         }
         self.user = None;
         self.expired = false;

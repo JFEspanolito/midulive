@@ -106,7 +106,7 @@ impl Updater {
     /// Busca una versión nueva. Con `manual` (menú «Buscar actualizaciones…»)
     /// avisa también si no la hay o si no se ha podido mirar.
     pub fn check(&mut self, manual: bool, cx: &mut Context<Self>) {
-        if self.checking {
+        if self.checking || cfg!(test) {
             return;
         }
         self.checking = true;

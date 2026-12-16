@@ -3,7 +3,9 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod private_file;
+mod camera;
 mod window;
+pub use camera::{CameraCapture, CameraInfo, available_cameras};
 pub use window::{WindowCapture, WindowInfo, capture_windows};
 
 use raw_window_handle::{RawWindowHandle, WindowHandle};
@@ -75,9 +77,18 @@ pub use audio::{
 };
 pub use audio::{AudioDeviceInfo, CapturedAudio, audio_clock_ns, audio_devices};
 mod desktop;
+mod gpu_processor;
+mod mp4;
+mod text;
 mod video;
-pub use desktop::{CapturedVideo, DesktopCapture, DisplayInfo, desktop_displays};
-pub use video::{EncodedVideo, VideoEncoder};
+pub use desktop::{CapturedVideo, DesktopCapture, DisplayInfo, GpuBgraFrame, desktop_displays};
+pub use gpu_processor::{GpuNv12Frame, GpuVideoProcessor};
+pub use mp4::Mp4Writer;
+pub use text::{TextRasterizer, TextStyle};
+pub use video::{
+    EncodedVideo, VideoCodecKind, VideoEncoder, VideoEncoderInfo, available_encoders_for,
+    available_video_encoders,
+};
 
 struct Gpu {
     back_buffer: Option<ID3D11Texture2D>,

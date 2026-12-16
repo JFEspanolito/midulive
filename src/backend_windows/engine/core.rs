@@ -1,8 +1,11 @@
 //! A single-owner capture/codec session. Native COM objects never cross threads.
+#![allow(dead_code)]
+#[allow(dead_code)]
+pub mod enhanced_session;
 use super::{
     audio::{AacEncoder, AudioControls, AudioMixer, WasapiCapture},
-    devices::DesktopCapture,
-    video_encoder::{EncodedVideo, VideoEncoder},
+    devices::{CameraCapture, DesktopCapture, NativeWindowInfo, WindowCapture},
+    video_encoder::{EncodedVideo, GpuNv12Frame, GpuVideoProcessor, VideoEncoder},
 };
 use super::{flv, output::Output};
 use super::preview::{PreviewSlot, fill_test_pattern};
@@ -20,6 +23,8 @@ use std::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     Desktop,
+    Window,
+    Camera,
     Test,
     Blank,
 }
@@ -38,6 +43,8 @@ pub struct SessionOptions {
     pub fps: u32,
     pub video_bitrate: u32,
     pub display_device: Option<String>,
+    pub window_target: Option<NativeWindowInfo>,
+    pub camera_device: Option<String>,
     pub source: Source,
     pub audio: AudioSource,
     pub input_device: Option<String>,
@@ -57,6 +64,8 @@ impl Default for SessionOptions {
             fps: 30,
             video_bitrate: 4_000_000,
             display_device: None,
+            window_target: None,
+            camera_device: None,
             source: Source::Desktop,
             audio: AudioSource::System,
             input_device: None,
@@ -107,8 +116,8 @@ impl SessionOptions {
         if let Some(path) = &self.recording {
             ensure!(
                 path.extension()
-                    .is_some_and(|s| s.eq_ignore_ascii_case("flv")),
-                "Recording filename must end in .flv"
+                    .is_some_and(|s| s.eq_ignore_ascii_case("flv") || s.eq_ignore_ascii_case("mp4")),
+                "Recording filename must end in .flv or .mp4"
             );
             ensure!(
                 !path.exists(),
@@ -238,8 +247,40 @@ fn run_session(
     } else {
         None
     };
-    let mut encoder = VideoEncoder::new(options.width, options.height, options.fps, options.video_bitrate)
-        .context("H.264 encoder unavailable")?;
+    let mut window_capture = if options.source == Source::Window {
+        let target = options
+            .window_target
+            .as_ref()
+            .context("Window source requires a target window")?;
+        Some(WindowCapture::new(target).context("Window capture unavailable")?)
+    } else {
+        None
+    };
+    let mut camera_capture = if options.source == Source::Camera {
+        Some(CameraCapture::open(options.camera_device.as_deref()).context("Camera capture unavailable")?)
+    } else {
+        None
+    };
+    let mut encoder = VideoEncoder::new_with_capture(
+        options.width,
+        options.height,
+        options.fps,
+        options.video_bitrate,
+        capture.as_ref(),
+    )
+    .context("H.264 encoder unavailable")?;
+    log::info!(
+        "Windows video encoder: {} (hardware={})",
+        encoder.encoder_name(),
+        encoder.is_hardware()
+    );
+    let mut gpu_processor = if encoder.is_hardware() {
+        capture
+            .as_ref()
+            .and_then(|c| GpuVideoProcessor::for_desktop_capture(c, options.width, options.height).ok())
+    } else {
+        None
+    };
     let mut aac = AacEncoder::new(128_000).context("AAC encoder unavailable")?;
     let mut audio = match options.audio {
         AudioSource::Silence | AudioSource::Devices => None,
@@ -257,27 +298,31 @@ fn run_session(
             devices[1] = Some(WasapiCapture::for_device(true, Some(id)).context("Selected output unavailable")?);
         }
     }
-    let mut output = Output::open(
-        options.recording.as_deref(),
-        options.server.as_deref(),
-        &options.key,
-    )?;
-    output.write(&flv::metadata_packet(&flv::StreamInfo {
+    let stream_info = flv::StreamInfo {
         width: options.width,
         height: options.height,
         fps: options.fps,
         video_kbps: options.video_bitrate / 1000,
         audio_kbps: 128,
         hevc: false,
-    }))?;
+    };
+    let mut output = Output::open(
+        options.recording.as_deref(),
+        options.server.as_deref(),
+        &options.key,
+        &stream_info,
+    )?;
+    output.write(&flv::metadata_packet(&stream_info))?;
     output.write(&flv::audio_sequence_header())?;
     let audio_origin_ns = platform_windows::audio_clock_ns()?;
     let mut mixer = AudioMixer::new(audio_origin_ns);
+    mixer.set_voice_processing(true);
     let origin = Instant::now();
     let mut next_tick = 0u64;
     let mut samples = 0u64;
     let mut video_header = false;
     let mut latest_desktop = None;
+    let mut latest_nv12: Option<GpuNv12Frame> = None;
     let mut preview_tick = None;
     let mut test_frame = vec![0u8; options.width as usize * options.height as usize * 4];
 
@@ -295,13 +340,52 @@ fn run_session(
                 next_tick = tick + 1; // Skip missed ticks rather than accumulating latency or duplicating catch-up work.
                 let pts_ns = elapsed.as_nanos() as u64;
                 let encoded = if let Some(capture) = &mut capture {
-                    if let Some(frame) = capture.capture()? {
+                    if let Some(processor) = &mut gpu_processor {
+                        if let Some(gpu_frame) = capture.capture_gpu_frame()? {
+                            let nv12 = processor.process_gpu_frame(&gpu_frame, capture.rotation_degrees())?;
+                            latest_nv12 = Some(nv12);
+                            if let Some(preview) = preview {
+                                if let Ok(cpu_frame) = capture.readback_gpu_frame(&gpu_frame) {
+                                    preview.publish(Arc::new(cpu_frame));
+                                }
+                            }
+                        }
+                        latest_nv12
+                            .as_ref()
+                            .map(|frame| encoder.encode_gpu_nv12(frame, pts_ns))
+                            .transpose()?
+                            .unwrap_or_default()
+                    } else {
+                        if let Some(frame) = capture.capture()? {
+                            let frame = Arc::new(frame);
+                            if let Some(preview) = preview { preview.publish(frame.clone()); }
+                            latest_desktop = Some(frame);
+                        }
+                        // Desktop duplication emits only changes. Repeat the last owned image
+                        // on the output clock so static desktops still produce a continuous stream.
+                        latest_desktop
+                            .as_ref()
+                            .map(|frame| encoder.encode_frame(frame, pts_ns))
+                            .transpose()?
+                            .unwrap_or_default()
+                    }
+                } else if let Some(win) = &mut window_capture {
+                    if let Some(frame) = win.capture()? {
                         let frame = Arc::new(frame);
                         if let Some(preview) = preview { preview.publish(frame.clone()); }
                         latest_desktop = Some(frame);
                     }
-                    // Desktop duplication emits only changes. Repeat the last owned image
-                    // on the output clock so static desktops still produce a continuous stream.
+                    latest_desktop
+                        .as_ref()
+                        .map(|frame| encoder.encode_frame(frame, pts_ns))
+                        .transpose()?
+                        .unwrap_or_default()
+                } else if let Some(cam) = &mut camera_capture {
+                    if let Some(frame) = cam.capture()? {
+                        let frame = Arc::new(frame);
+                        if let Some(preview) = preview { preview.publish(frame.clone()); }
+                        latest_desktop = Some(frame);
+                    }
                     latest_desktop
                         .as_ref()
                         .map(|frame| encoder.encode_frame(frame, pts_ns))

@@ -245,7 +245,7 @@ fn open_session(cfg: &VideoEncoderConfig, input_size: (u32, u32), kbps: u32, ctx
     let codec = if hevc { kCMVideoCodecType_HEVC } else { kCMVideoCodecType_H264 };
     let spec = dict();
     match cfg.kind {
-        EncoderKind::H264Hardware | EncoderKind::HevcHardware => {
+        EncoderKind::H264Hardware | EncoderKind::HevcHardware | EncoderKind::Av1Hardware => {
             set_bool(&spec, kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder(), true);
             set_bool(&spec, kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder(), true);
         }

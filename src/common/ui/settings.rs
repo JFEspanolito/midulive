@@ -14,6 +14,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
 };
@@ -110,7 +111,13 @@ fn section_lead(ix: usize) -> &'static str {
         0 => tr("Adónde va el directo y con qué clave.", "Where your stream goes, and with which key."),
         1 => tr("Cómo se codifican el vídeo y el audio de la emisión.", "How the stream's video and audio are encoded."),
         2 => tr("Resolución, fotogramas y lienzo vertical.", "Resolution, frame rate and the vertical canvas."),
-        3 => tr("Micrófono y sonido del Mac.", "Microphone and Mac sound."),
+        3 => {
+            if cfg!(target_os = "windows") {
+                tr("Micrófono y sonido del sistema.", "Microphone and system sound.")
+            } else {
+                tr("Micrófono y sonido del Mac.", "Microphone and Mac sound.")
+            }
+        }
         4 => tr("Dónde y con qué calidad se guardan las grabaciones.", "Where recordings go, and at what quality."),
         _ => tr("Idioma, notificaciones y botones del ratón.", "Language, notifications and mouse buttons."),
     }
@@ -492,27 +499,73 @@ fn group(title: &'static str, rows: impl IntoIterator<Item = AnyElement>, cx: &A
 
 /// Fila de un ajuste: el nombre y su explicación a la izquierda, el control a la derecha.
 fn row(label: impl Into<SharedString>, hint: Option<&'static str>, control: impl IntoElement, cx: &App) -> AnyElement {
+    row_with_tip(None, label, hint, None, control, cx)
+}
+
+/// Fila con tooltip explicativo al pasar el mouse sobre el nombre del ajuste.
+fn row_tip(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    hint: Option<&'static str>,
+    tip: &'static str,
+    control: impl IntoElement,
+    cx: &App,
+) -> AnyElement {
+    row_with_tip(Some(id), label, hint, Some(tip), control, cx)
+}
+
+fn row_with_tip(
+    id: Option<&'static str>,
+    label: impl Into<SharedString>,
+    hint: Option<&'static str>,
+    tip: Option<&'static str>,
+    control: impl IntoElement,
+    cx: &App,
+) -> AnyElement {
     h_flex()
         .gap_6()
         .px_4()
         .py_3()
         .min_h(px(52.))
-        .child(row_label(label, hint, cx).flex_1())
+        .child(div().flex_1().min_w_0().child(row_label(id, label, hint, tip, cx)))
         .child(h_flex().flex_none().max_w(px(340.)).justify_end().child(control))
         .into_any_element()
 }
 
 /// Fila de un ajuste con un control ancho (una ruta, por ejemplo): va debajo del nombre.
-fn row_stacked(label: impl Into<SharedString>, hint: Option<&'static str>, control: impl IntoElement, cx: &App) -> AnyElement {
-    v_flex().gap_2p5().px_4().py_3().child(row_label(label, hint, cx)).child(control).into_any_element()
+fn row_stacked_tip(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    hint: Option<&'static str>,
+    tip: &'static str,
+    control: impl IntoElement,
+    cx: &App,
+) -> AnyElement {
+    v_flex()
+        .gap_2p5()
+        .px_4()
+        .py_3()
+        .child(row_label(Some(id), label, hint, Some(tip), cx))
+        .child(control)
+        .into_any_element()
 }
 
-fn row_label(label: impl Into<SharedString>, hint: Option<&'static str>, cx: &App) -> Div {
-    v_flex()
+fn row_label(
+    id: Option<&'static str>,
+    label: impl Into<SharedString>,
+    hint: Option<&'static str>,
+    tip: Option<&'static str>,
+    cx: &App,
+) -> AnyElement {
+    let base = v_flex()
         .min_w_0()
         .gap_0p5()
         .child(div().text_sm().child(label.into()))
-        .when_some(hint, |el, hint| el.child(div().text_xs().text_color(cx.theme().muted_foreground).child(hint)))
+        .when_some(hint, |el, hint| el.child(div().text_xs().text_color(cx.theme().muted_foreground).child(hint)));
+    match (id, tip) {
+        (Some(id), Some(tip)) => base.id(id).tooltip(move |window, cx| Tooltip::new(tip).build(window, cx)).into_any_element(),
+        _ => base.into_any_element(),
+    }
 }
 
 /// Campo con su nombre encima, dentro de un destino desplegado.
@@ -969,12 +1022,17 @@ impl SettingsView {
             .child(group(
                 tr("Vídeo", "Video"),
                 [
-                    row(
+                    row_tip(
+                        "tip-encoder",
                         tr("Codificador", "Encoder"),
                         Some(tr(
                             "Hardware = mínimo uso de CPU. HEVC sólo en plataformas con Enhanced RTMP (YouTube).",
                             "Hardware = minimal CPU use. HEVC only on platforms with Enhanced RTMP (YouTube).",
                         )),
+                        tr(
+                            "Elige quién comprime el vídeo. Tu tarjeta gráfica (GPU) es más rápida y no frena tus juegos.",
+                            "Chooses what compresses your video. Your graphics card (GPU) is faster and keeps games smooth.",
+                        ),
                         choice(
                             "encoder",
                             main,
@@ -988,9 +1046,14 @@ impl SettingsView {
                         ),
                         cx,
                     ),
-                    row(
+                    row_tip(
+                        "tip-rate-control",
                         tr("Control de bitrate", "Rate control"),
                         Some(tr("CBR es lo que piden las plataformas de directo.", "CBR is what streaming platforms ask for.")),
+                        tr(
+                            "Controla cómo se reparte la calidad del vídeo. Déjalo en CBR para evitar cortes en directo.",
+                            "Controls how video quality is paced. Keep it on CBR for stable live streams.",
+                        ),
                         choice(
                             "rate-control",
                             main,
@@ -1004,15 +1067,25 @@ impl SettingsView {
                         ),
                         cx,
                     ),
-                    row(
+                    row_tip(
+                        "tip-bitrate",
                         tr("Bitrate (kbps)", "Bitrate (kbps)"),
                         Some("1080p30: 4500–6000 · 1080p60: 6000–9000 · 720p30: 2500–4000"),
+                        tr(
+                            "Cantidad de datos de vídeo por segundo. Más bitrate da imagen más nítida, pero pide mejor subida a internet.",
+                            "Amount of video data sent per second. Higher gives sharper video, but needs faster upload internet.",
+                        ),
                         Input::new(&self.bitrate).small().w(px(120.)),
                         cx,
                     ),
-                    row(
+                    row_tip(
+                        "tip-profile",
                         tr("Perfil H.264", "H.264 profile"),
                         out.encoder.is_hevc().then_some(tr("Sólo se aplica con H.264.", "Only applies to H.264.")),
+                        tr(
+                            "Nivel de compatibilidad del vídeo. High ofrece mejor calidad para las plataformas actuales.",
+                            "Video compatibility level. High gives the best quality for modern streaming platforms.",
+                        ),
                         choice(
                             "profile",
                             main,
@@ -1026,12 +1099,17 @@ impl SettingsView {
                         ),
                         cx,
                     ),
-                    row(
+                    row_tip(
+                        "tip-keyframe",
                         tr("Intervalo de keyframes", "Keyframe interval"),
                         Some(tr(
                             "2 s es el valor recomendado por Twitch, YouTube y Kick.",
                             "2 s is the value Twitch, YouTube and Kick recommend.",
                         )),
+                        tr(
+                            "Cada cuánto se guarda una imagen completa. 2 segundos es el estándar para que no haya cortes.",
+                            "How often a full frame is saved. 2 seconds is the standard for smooth playback.",
+                        ),
                         choice(
                             "keyframe",
                             main,
@@ -1050,12 +1128,17 @@ impl SettingsView {
             ))
             .child(group(
                 tr("Red", "Network"),
-                [row(
+                [row_tip(
+                    "tip-dynamic-bitrate",
                     tr("Bitrate dinámico", "Dynamic bitrate"),
                     Some(tr(
                         "Si un destino se satura, baja el bitrate de vídeo de su lienzo hasta que la red se recupera (y luego lo sube poco a poco).",
                         "If a destination gets congested, lowers its canvas's video bitrate until the network recovers (then raises it gradually).",
                     )),
+                    tr(
+                        "Baja la calidad automáticamente si tu internet falla un momento, para que el directo no se caiga.",
+                        "Automatically lowers video quality if your internet dips, keeping your stream from dropping.",
+                    ),
                     Switch::new("dynamic-bitrate").checked(out.dynamic_bitrate).on_change(on(main, |m, on: &bool, _, cx| {
                         m.config.output.dynamic_bitrate = *on;
                         m.settings_changed(cx);
@@ -1066,9 +1149,14 @@ impl SettingsView {
             ))
             .child(group(
                 "Audio",
-                [row(
+                [row_tip(
+                    "tip-audio-bitrate",
                     tr("Bitrate de audio (AAC)", "Audio bitrate (AAC)"),
                     None,
+                    tr(
+                        "Calidad del sonido en el directo y grabación. 160 o 192 kbps suena claro para voz y música.",
+                        "Sound quality for your stream and recording. 160 or 192 kbps sounds crisp for voice and music.",
+                    ),
                     choice(
                         "audio-bitrate",
                         main,
@@ -1103,12 +1191,17 @@ impl SettingsView {
         if !resolutions.iter().any(|(_, r)| *r == (video.width, video.height)) {
             resolutions.push((format!("{}×{}", video.width, video.height), (video.width, video.height)));
         }
-        let mut vertical_rows = vec![row(
+        let mut vertical_rows = vec![row_tip(
+            "tip-vertical-enabled",
             tr("Emitir también en vertical", "Also stream vertically"),
             Some(tr(
                 "Un segundo lienzo, con sus propias posiciones, que se codifica aparte para TikTok, Instagram o Shorts mientras emites en horizontal. Elige qué destinos lo reciben en Emisión.",
                 "A second canvas, with its own layout, encoded separately for TikTok, Instagram or Shorts while you stream in landscape. Choose which destinations get it in Stream.",
             )),
+            tr(
+                "Crea una segunda pantalla vertical (9:16) para emitir a TikTok o Shorts al mismo tiempo.",
+                "Creates a second vertical screen (9:16) so you can stream to TikTok or Shorts at the same time.",
+            ),
             Switch::new("vertical-enabled")
                 .checked(vertical.enabled)
                 .disabled(live)
@@ -1116,9 +1209,14 @@ impl SettingsView {
             cx,
         )];
         if vertical.enabled {
-            vertical_rows.push(row(
+            vertical_rows.push(row_tip(
+                "tip-vertical-resolution",
                 tr("Resolución", "Resolution"),
                 None,
+                tr(
+                    "Tamaño de la imagen vertical. 1080×1920 es el formato estándar de TikTok, Reels y Shorts.",
+                    "Size of the vertical image. 1080×1920 is the standard format for TikTok, Reels and Shorts.",
+                ),
                 choice("vertical-resolution", main, vertical_resolutions, (vertical.width, vertical.height), live, |m, (w, h), cx| {
                     m.config.vertical.width = w;
                     m.config.vertical.height = h;
@@ -1126,12 +1224,17 @@ impl SettingsView {
                 }),
                 cx,
             ));
-            vertical_rows.push(row(
+            vertical_rows.push(row_tip(
+                "tip-vertical-bitrate",
                 tr("Bitrate (kbps)", "Bitrate (kbps)"),
                 Some(tr(
                     "Se suma al del lienzo principal: asegúrate de que tu subida aguanta los dos.",
                     "Adds to the main canvas bitrate: make sure your upload can handle both.",
                 )),
+                tr(
+                    "Velocidad de datos para el vídeo vertical. Se suma al bitrate principal en tu conexión a internet.",
+                    "Data rate for the vertical video. It adds on top of your main bitrate on your internet upload.",
+                ),
                 Input::new(&self.vertical_bitrate).small().w(px(120.)),
                 cx,
             ));
@@ -1147,15 +1250,19 @@ impl SettingsView {
                     cx,
                 ))
             })
-            .child(group(
-                tr("Lienzo principal", "Main canvas"),
-                [
-                    row(
+            .child({
+                let mut main_rows = vec![
+                    row_tip(
+                        "tip-resolution",
                         tr("Resolución", "Resolution"),
                         Some(tr(
                             "Es también la resolución de salida. Para TikTok o Instagram a la vez, activa el lienzo vertical.",
                             "It's also the output resolution. For TikTok or Instagram at the same time, turn on the vertical canvas.",
                         )),
+                        tr(
+                            "Tamaño de la imagen del directo (ancho × alto). 1080p es Full HD y 720p consume menos internet.",
+                            "Size of your stream image (width × height). 1080p is Full HD and 720p uses less internet.",
+                        ),
                         choice("resolution", main, resolutions, (video.width, video.height), live, |m, (w, h), cx| {
                             m.config.video.width = w;
                             m.config.video.height = h;
@@ -1163,9 +1270,14 @@ impl SettingsView {
                         }),
                         cx,
                     ),
-                    row(
+                    row_tip(
+                        "tip-fps",
                         tr("Fotogramas por segundo", "Frames per second"),
                         None,
+                        tr(
+                            "Cuántas imágenes se muestran cada segundo. 60 fps se ve muy fluido para juegos; 30 fps basta para charlas.",
+                            "How many images are shown each second. 60 fps looks smooth for gaming; 30 fps is enough for talking.",
+                        ),
                         choice(
                             "fps",
                             main,
@@ -1179,18 +1291,50 @@ impl SettingsView {
                         ),
                         cx,
                     ),
-                ],
-                cx,
-            ))
+                ];
+                #[cfg(target_os = "windows")]
+                main_rows.push(row_tip(
+                    "tip-auto-setup",
+                    tr("Ajuste automático", "Auto setup"),
+                    Some(tr(
+                        "Detecta la resolución y los FPS máximos de tu monitor principal.",
+                        "Detects the maximum resolution and FPS of your primary monitor.",
+                    )),
+                    tr(
+                        "Configura automáticamente la mejor resolución y fluidez según tu monitor principal.",
+                        "Automatically picks the best resolution and frame rate for your main monitor.",
+                    ),
+                    Button::new("video-auto-setup")
+                        .small()
+                        .outline()
+                        .disabled(live)
+                        .label(tr("Detectar del monitor", "Auto setup"))
+                        .on_click(on(main, |m, _: &ClickEvent, _, cx| {
+                            if let Some((w, h, fps)) = devices::auto_setup_video() {
+                                m.config.video.width = w;
+                                m.config.video.height = h;
+                                m.config.video.fps = fps;
+                                m.video_changed(cx);
+                            }
+                        })),
+                    cx,
+                ));
+                group(tr("Lienzo principal", "Main canvas"), main_rows, cx)
+            })
             .child(group(tr("Lienzo vertical", "Vertical canvas"), vertical_rows, cx))
             .child(group(
                 tr("Vista previa", "Preview"),
-                [row(
+                [row_tip(
+                    "tip-eco-mode",
                     tr("Modo ahorro", "Eco mode"),
                     Some(tr(
                         "Limita el preview a 30 fps sin cambiar la emisión ni la grabación.",
                         "Limits the preview to 30 fps without affecting streaming or recording.",
                     )),
+                    tr(
+                        "Reduce la fluidez de la vista previa para ahorrar recursos sin afectar tu directo ni grabación.",
+                        "Lowers preview smoothness to save PC resources without affecting your stream or recording.",
+                    ),
                     Switch::new("eco").checked(video.eco_preview).on_change(on(main, |m, on: &bool, _, cx| {
                         m.config.video.eco_preview = *on;
                         m.video_changed(cx);
@@ -1212,25 +1356,33 @@ impl SettingsView {
             .child(group(
                 tr("Micrófono", "Microphone"),
                 [
-                    row(
+                    row_tip(
+                        "tip-mic-enabled",
                         tr("Usar el micrófono", "Use the microphone"),
                         None,
+                        tr(
+                            "Activa o desactiva la entrada de tu micrófono en el directo y grabaciones.",
+                            "Turns your microphone on or off for streams and recordings.",
+                        ),
                         Switch::new("mic-enabled").checked(audio.mic_enabled).on_change(on(main, |m, on: &bool, _, cx| {
                             m.config.audio.mic_enabled = *on;
                             m.audio_changed(cx);
                         })),
                         cx,
                     ),
-                    row(
+                    row_tip(
+                        "tip-mic-device",
                         tr("Dispositivo de entrada", "Input device"),
                         None,
+                        tr("Elige qué micrófono quieres usar para hablar.", "Choose which microphone you want to use."),
                         choice("mic-device", main, mics, audio.mic_device.clone(), !audio.mic_enabled, |m, v, cx| {
                             m.config.audio.mic_device = v;
                             m.audio_changed(cx);
                         }),
                         cx,
                     ),
-                    row(
+                    row_tip(
+                        "tip-voice-processing",
                         tr("Procesado de voz", "Voice processing"),
                         Some(tr(
                             "Filtro de graves (80 Hz) y compresor en el micrófono: evitan los golpes de aire y que la voz \
@@ -1238,6 +1390,10 @@ impl SettingsView {
                             "Low-cut filter (80 Hz) and compressor on the mic: they prevent plosives and stop your voice \
                              clipping when you get closer or louder. The output always goes through a −1 dBFS limiter.",
                         )),
+                        tr(
+                            "Limpia golpes de aire y nivela el volumen de tu voz para que nunca suene distorsionada.",
+                            "Cuts breath pops and evens out your voice volume so it never clips or distorts.",
+                        ),
                         Switch::new("voice-processing").checked(audio.voice_processing).disabled(!audio.mic_enabled).on_change(
                             on(main, |m, on: &bool, _, cx| {
                                 m.config.audio.voice_processing = *on;
@@ -1249,9 +1405,54 @@ impl SettingsView {
                 ],
                 cx,
             ))
-            .child(group(
-                tr("Sonido del Mac", "Mac sound"),
-                [row(
+            .child({
+                #[cfg(target_os = "windows")]
+                let outputs: Vec<(String, Option<String>)> = {
+                    let def = devices::default_output();
+                    let def_label = match &def {
+                        Some(d) => trf!("Predeterminado del sistema ({})", "System default ({})", d.name),
+                        None => tr("Predeterminado del sistema", "System default").into(),
+                    };
+                    let mut list = vec![(def_label, None)];
+                    list.extend(devices::list_outputs().into_iter().map(|d| (d.name, Some(d.id))));
+                    list
+                };
+                #[cfg(target_os = "windows")]
+                let rows = vec![
+                    row_tip(
+                        "tip-system-audio",
+                        tr("Audio del sistema", "System audio"),
+                        Some(tr(
+                            "Captura lo que suena en el PC. El audio de Midulive se excluye.",
+                            "Captures what plays on the PC. Midulive's own audio is left out.",
+                        )),
+                        tr(
+                            "Graba y transmite el sonido de tus juegos, música o navegador sin repetir el de Midulive.",
+                            "Captures sound from your games, music, or browser without echoing Midulive.",
+                        ),
+                        Switch::new("system-enabled").checked(audio.system_enabled).on_change(on(main, |m, on: &bool, _, cx| {
+                            m.config.audio.system_enabled = *on;
+                            m.audio_changed(cx);
+                        })),
+                        cx,
+                    ),
+                    row_tip(
+                        "tip-system-device",
+                        tr("Dispositivo de salida", "Output device"),
+                        None,
+                        tr(
+                            "Elige los altavoces o audífonos de los que quieres capturar el sonido.",
+                            "Choose which speakers or headphones to capture sound from.",
+                        ),
+                        choice("system-device", main, outputs, audio.system_device.clone(), !audio.system_enabled, |m, v, cx| {
+                            m.config.audio.system_device = v;
+                            m.audio_changed(cx);
+                        }),
+                        cx,
+                    ),
+                ];
+                #[cfg(not(target_os = "windows"))]
+                let rows = [row(
                     tr("Audio del sistema", "System audio"),
                     Some(tr(
                         "Captura lo que suena en el Mac (requiere el permiso de grabación de pantalla). El audio de Midulive se excluye.",
@@ -1262,9 +1463,17 @@ impl SettingsView {
                         m.audio_changed(cx);
                     })),
                     cx,
-                )],
-                cx,
-            ))
+                )];
+                group(
+                    if cfg!(target_os = "windows") {
+                        tr("Sonido del sistema", "System sound")
+                    } else {
+                        tr("Sonido del Mac", "Mac sound")
+                    },
+                    rows,
+                    cx,
+                )
+            })
     }
 
     fn record_tab(&self, cx: &mut Context<Self>) -> Div {
@@ -1292,7 +1501,11 @@ impl SettingsView {
                 .detach();
             },
         ));
-        let reveal = Button::new("reveal-dir").ghost().small().icon(IconName::FolderOpen).tooltip(tr("Abrir en Finder", "Open in Finder")).on_click(
+        let reveal = Button::new("reveal-dir").ghost().small().icon(IconName::FolderOpen).tooltip(if cfg!(target_os = "windows") {
+            tr("Abrir carpeta", "Open folder")
+        } else {
+            tr("Abrir en Finder", "Open in Finder")
+        }).on_click(
             on(&main, |m, _: &ClickEvent, _, cx| cx.open_with_system(std::path::Path::new(&m.config.output.record_dir))),
         );
         let app: &App = cx;
@@ -1330,9 +1543,11 @@ impl SettingsView {
             })
             .child(group(
                 tr("Archivos", "Files"),
-                [row_stacked(
+                [row_stacked_tip(
+                    "tip-record-dir",
                     tr("Carpeta de grabaciones", "Recordings folder"),
                     None,
+                    tr("Carpeta donde se guardan tus vídeos grabados.", "Folder where your recorded videos are saved."),
                     h_flex().gap_2().child(div().flex_1().min_w_0().child(Input::new(&self.record_dir).small())).child(browse).child(reveal),
                     app,
                 )],
@@ -1342,12 +1557,17 @@ impl SettingsView {
                 group(
                     tr("Calidad", "Quality"),
                     [
-                        row(
+                        row_tip(
+                            "tip-record-quality",
                             tr("Calidad", "Quality"),
                             Some(tr(
                                 "Alta calidad graba con mayor nitidez y color fiel sin depender del bitrate de emisión.",
                                 "High quality records sharper, with accurate color, regardless of the stream bitrate.",
                             )),
+                            tr(
+                                "Qué tan nítido se guarda el archivo. Más calidad ocupa más espacio en disco.",
+                                "How sharp the saved video looks. Higher quality uses more disk space.",
+                            ),
                             choice(
                                 "record-quality",
                                 &main,
@@ -1361,12 +1581,17 @@ impl SettingsView {
                             ),
                             app,
                         ),
-                        row(
+                        row_tip(
+                            "tip-record-codec",
                             tr("Códec", "Codec"),
                             Some(tr(
                                 "HEVC da mejor nitidez en texto y archivos más ligeros. H.264 ofrece la máxima compatibilidad.",
                                 "HEVC gives sharper text and smaller files. H.264 offers the widest compatibility.",
                             )),
+                            tr(
+                                "Formato con el que se guarda el vídeo. H.264 abre en cualquier reproductor; HEVC ocupa menos espacio.",
+                                "Format used to save the video. H.264 plays everywhere; HEVC saves disk space.",
+                            ),
                             choice(
                                 "record-codec",
                                 &main,
@@ -1457,7 +1682,7 @@ impl SettingsView {
                     .into_any_element(),
             );
         }
-        let missing_permission = (learning || !bindings.is_empty()) && !::platform::input::has_permission();
+        let missing_permission = (learning || !bindings.is_empty()) && !crate::platform_ui::has_permission();
         let language = m.config.ui.language;
         let languages = crate::i18n::Language::ALL.iter().map(|l| (l.label().to_string(), *l)).collect();
         let hide_notifications = m.config.hide_notifications;
@@ -1467,29 +1692,48 @@ impl SettingsView {
             .child(group(
                 tr("Aplicación", "App"),
                 [
-                    row(
+                    row_tip(
+                        "tip-language",
                         tr("Idioma", "Language"),
                         None,
+                        tr("Cambia el idioma de toda la aplicación.", "Changes the language of the app."),
                         choice("language", main, languages, language, false, |m, l, cx| m.set_language(l, cx)),
                         cx,
                     ),
-                    row(
+                    row_tip(
+                        "tip-hide-notifications",
                         tr("Ocultar las notificaciones", "Hide notifications"),
-                        Some(tr(
-                            "Los avisos de macOS no salen en el directo ni en las grabaciones al capturar la pantalla. Tú los sigues viendo.",
-                            "macOS notifications stay out of your stream and recordings when you capture the screen. You still see them.",
-                        )),
+                        Some(if cfg!(target_os = "windows") {
+                            tr(
+                                "Los avisos del sistema no salen en el directo ni en las grabaciones al capturar la pantalla. Tú los sigues viendo.",
+                                "System notifications stay out of your stream and recordings when you capture the screen. You still see them.",
+                            )
+                        } else {
+                            tr(
+                                "Los avisos de macOS no salen en el directo ni en las grabaciones al capturar la pantalla. Tú los sigues viendo.",
+                                "macOS notifications stay out of your stream and recordings when you capture the screen. You still see them.",
+                            )
+                        }),
+                        tr(
+                            "Evita que salgan avisos del sistema en tu directo cuando compartes la pantalla.",
+                            "Keeps system pop-ups out of your stream when sharing your screen.",
+                        ),
                         Switch::new("hide-notifications")
                             .checked(hide_notifications)
                             .on_change(on(main, |m, on: &bool, _, cx| m.set_hide_notifications(*on, cx))),
                         cx,
                     ),
-                    row(
+                    row_tip(
+                        "tip-check-updates",
                         tr("Buscar actualizaciones", "Check for updates"),
                         Some(tr(
                             "Al abrir la app y cada 6 horas. Si hay una versión nueva, sale un botón para instalarla arriba a la derecha; nunca se instala sola.",
                             "When the app opens and every 6 hours. If there's a new version, a button to install it shows up at the top right; it never installs on its own.",
                         )),
+                        tr(
+                            "Revisa si hay una versión nueva de Midulive disponible para descargar.",
+                            "Checks if a new version of Midulive is ready to download.",
+                        ),
                         Switch::new("check-updates")
                             .checked(check_updates)
                             .on_change(on(main, |m, on: &bool, _, cx| m.set_check_updates(*on, cx))),
@@ -1498,6 +1742,64 @@ impl SettingsView {
                 ],
                 cx,
             ))
+            .child({
+                let config_path = crate::config::Config::path();
+                let config_dir = config_path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+                let main_for_cfg = main.clone();
+                let browse_config = Button::new("browse-config-dir")
+                    .outline()
+                    .small()
+                    .label(tr("Cambiar…", "Change…"))
+                    .on_click(move |_, _, cx| {
+                        let pick = super::pick_path(
+                            cx,
+                            true,
+                            tr("Elegir carpeta de configuración", "Choose configuration folder"),
+                        );
+                        let main_for_cfg = main_for_cfg.clone();
+                        cx.spawn(async move |cx| {
+                            let Some(dir) = pick.await else { return };
+                            if crate::config::Config::set_custom_dir(Some(&dir)).is_ok() {
+                                let _ = main_for_cfg.update(cx, |m, cx| {
+                                    let _ = m.config.save();
+                                    cx.notify();
+                                });
+                            }
+                        })
+                        .detach();
+                    });
+                let open_config = Button::new("reveal-config-path")
+                    .ghost()
+                    .small()
+                    .icon(IconName::FolderOpen)
+                    .tooltip(tr("Abrir carpeta", "Open folder"))
+                    .on_click(move |_, _, cx| cx.open_with_system(&config_dir));
+                let path_box = div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(config_path.display().to_string());
+                group(
+                    tr("Configuración", "Configuration"),
+                    [row_tip(
+                        "tip-config-file",
+                        tr("Archivo de configuración", "Configuration file"),
+                        Some(tr(
+                            "Puedes cambiar la carpeta donde se guarda el perfil de configuración.",
+                            "You can change the folder where the config profile is saved.",
+                        )),
+                        tr(
+                            "Carpeta donde se guardan tus escenas, ajustes y perfil.",
+                            "Folder where your scenes, settings, and profile are saved.",
+                        ),
+                        h_flex().gap_2().items_center().w(px(340.)).child(path_box).child(browse_config).child(open_config),
+                        cx,
+                    )],
+                    cx,
+                )
+            })
             .child(
                 v_flex()
                     .gap_2()
@@ -1521,8 +1823,8 @@ impl SettingsView {
                                     .icon(IconName::ExternalLink)
                                     .label(tr("Dar permiso", "Grant permission"))
                                     .on_click(|_, _, cx| {
-                                        ::platform::input::request_permission();
-                                        cx.open_url(::platform::input::PERMISSION_SETTINGS_URL);
+                                        crate::platform_ui::request_permission();
+                                        cx.open_url(crate::platform_ui::PERMISSION_SETTINGS_URL);
                                     }),
                             ),
                         )

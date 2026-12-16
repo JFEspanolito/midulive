@@ -12,15 +12,13 @@ mod i18n;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 #[path = "common/stream_platform.rs"]
 mod stream_platform;
-// The full editor model also backs the Windows parity tests.
-#[cfg(any(target_os = "macos", all(target_os = "windows", test)))]
-#[cfg_attr(
-    all(target_os = "windows", test),
-    expect(dead_code, reason = "Parity tests load the editor model without the macOS UI and output consumers")
-)]
+// The full editor model is shared across macOS and Windows.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 #[path = "common/config.rs"]
 mod config;
-#[cfg(any(target_os = "macos", all(target_os = "windows", test)))]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 #[path = "common/editing.rs"]
 mod editing;
 #[cfg(target_os = "macos")]
@@ -29,7 +27,12 @@ mod engine;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 #[path = "common/logging.rs"]
 mod logging;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg_attr(target_os = "windows", allow(dead_code))]
+#[path = "common/platform_ui.rs"]
+mod platform_ui;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 #[path = "common/oauth.rs"]
 mod oauth;
 #[cfg(target_os = "macos")]
@@ -38,22 +41,28 @@ mod obs_import;
 #[cfg(target_os = "macos")]
 #[path = "backend_mac/selftest.rs"]
 mod selftest;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 #[path = "common/twitch/mod.rs"]
 mod twitch;
 #[cfg(target_os = "macos")]
 #[path = "backend_mac/update.rs"]
 mod update;
-#[cfg(target_os = "macos")]
+#[cfg(target_os = "windows")]
+#[path = "backend_windows/update.rs"]
+mod update;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 #[path = "common/youtube/mod.rs"]
 mod youtube;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 #[path = "common/ui/mod.rs"]
 mod ui;
 
 #[cfg(target_os = "windows")]
 #[path = "backend_windows/engine/mod.rs"]
 mod windows_engine;
+#[cfg(target_os = "windows")]
+use windows_engine as engine;
 #[cfg(target_os = "windows")]
 #[path = "backend_windows/performance.rs"]
 mod windows_performance;
@@ -63,6 +72,10 @@ mod windows_bootstrap;
 #[cfg(target_os = "windows")]
 #[path = "backend_windows/live.rs"]
 mod windows_live;
+#[cfg(target_os = "windows")]
+#[cfg_attr(target_os = "windows", allow(dead_code))]
+#[path = "backend_windows/update.rs"]
+mod windows_update;
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn main() {
@@ -129,13 +142,13 @@ fn main() {
 }
 
 /// ¿Está la opción `name` entre los argumentos?
-#[cfg(target_os = "macos")]
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 fn flag(args: &[String], name: &str) -> bool {
     args.iter().any(|a| a == name)
 }
 
 /// El valor de la opción `name` (el argumento que la sigue).
-#[cfg(target_os = "macos")]
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 fn arg_value(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
 }

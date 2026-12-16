@@ -10,6 +10,7 @@ Enter an RTMP server/key and/or a new `.flv` recording filename. **Popular strea
 
 The Windows panel creates `%LOCALAPPDATA%\midulive\setting.json` and remembers Input, Output, monitor, FLV path, language and audio controls. A language menu reuses the Mac Spanish/English/system translations. Stream keys and RTMP URLs are not saved by this panel. High-resolution/software encoding performance requires testing on the intended workload. The common Mac config, scene history and clipboard implementations are now available on Windows, with private native file persistence, but the complete common editor is still pending.
 
+- [Parity & optimization roadmap](WINDOWS_ROADMAP.md)
 - [Functional testing and remaining work](WINDOWS_FUNCTIONAL_TESTS.md)
 - [Implementation plan](windows_plan.md)
 - [Original infrastructure milestone](WINDOWS.md)

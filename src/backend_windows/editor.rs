@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 use super::*;
 use gpui_kit::component::{h_flex, v_flex};
 
@@ -266,6 +267,8 @@ impl LivePanel {
         let selected_source = active.source.unwrap_or(Source::Blank);
         let source_label = match selected_source {
             Source::Desktop => tr("Pantalla", "Display"),
+            Source::Window => tr("Ventana", "Window"),
+            Source::Camera => tr("Cámara", "Camera"),
             Source::Test => tr("Patrón de prueba", "Test pattern"),
             Source::Blank => tr("Vacío", "Blank"),
         };

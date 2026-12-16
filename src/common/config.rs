@@ -211,22 +211,47 @@ pub enum EncoderKind {
     H264Software,
     /// HEVC por hardware (Enhanced RTMP; sólo algunas plataformas).
     HevcHardware,
+    /// AV1 por hardware (Enhanced RTMP / MP4 en GPUs compatibles).
+    Av1Hardware,
 }
 
 impl EncoderKind {
+    #[cfg(target_os = "windows")]
+    pub const ALL: [EncoderKind; 4] = [
+        EncoderKind::H264Hardware,
+        EncoderKind::H264Software,
+        EncoderKind::HevcHardware,
+        EncoderKind::Av1Hardware,
+    ];
+    #[cfg(not(target_os = "windows"))]
     pub const ALL: [EncoderKind; 3] =
         [EncoderKind::H264Hardware, EncoderKind::H264Software, EncoderKind::HevcHardware];
 
     pub fn label(self) -> &'static str {
+        #[cfg(target_os = "windows")]
+        {
+            match self {
+                EncoderKind::H264Hardware => "Media Foundation H.264 (hardware)",
+                EncoderKind::H264Software => "Media Foundation H.264 (software)",
+                EncoderKind::HevcHardware => "Media Foundation HEVC (hardware, Enhanced RTMP)",
+                EncoderKind::Av1Hardware => "Media Foundation AV1 (hardware, Enhanced RTMP)",
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
         match self {
             EncoderKind::H264Hardware => "Apple VT H.264 (hardware)",
             EncoderKind::H264Software => "Apple VT H.264 (software)",
             EncoderKind::HevcHardware => "Apple VT HEVC (hardware, Enhanced RTMP)",
+            EncoderKind::Av1Hardware => "AV1 (hardware)",
         }
     }
 
     pub fn is_hevc(self) -> bool {
         matches!(self, EncoderKind::HevcHardware)
+    }
+
+    pub fn is_av1(self) -> bool {
+        matches!(self, EncoderKind::Av1Hardware)
     }
 }
 
@@ -512,6 +537,8 @@ pub struct AudioSettings {
     /// y que la voz sature al acercarse o subir el tono).
     pub voice_processing: bool,
     pub system_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_device: Option<String>,
     pub system_volume: f32,
     pub system_muted: bool,
 }
@@ -527,6 +554,7 @@ impl Default for AudioSettings {
             // Desactivado de serie: requiere el permiso de grabación de pantalla y
             // es mejor pedirlo cuando el usuario lo activa, no al primer arranque.
             system_enabled: false,
+            system_device: None,
             system_volume: 1.0,
             system_muted: false,
         }
@@ -1820,6 +1848,35 @@ pub fn use_test_dir(dir: PathBuf) {
 }
 
 impl Config {
+    fn default_dir() -> PathBuf {
+        dirs::config_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("Midulive")
+    }
+
+    fn dir_override_file() -> PathBuf {
+        Self::default_dir().join("config_dir.txt")
+    }
+
+    pub fn set_custom_dir(dir: Option<&std::path::Path>) -> std::io::Result<()> {
+        let marker = Self::dir_override_file();
+        if let Some(parent) = marker.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        match dir {
+            Some(target) => {
+                std::fs::create_dir_all(target)?;
+                std::fs::write(&marker, target.to_string_lossy().as_bytes())?;
+            }
+            None => {
+                if marker.exists() {
+                    std::fs::remove_file(&marker)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn path() -> PathBuf {
         #[cfg(test)]
         if let Some(dir) = THREAD_TEST_DIR.with(|d| d.borrow().clone()) {
@@ -1833,8 +1890,13 @@ impl Config {
         if let Some(dir) = std::env::var_os("MIDULIVE_CONFIG_DIR") {
             return PathBuf::from(dir).join("config.json");
         }
-        let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
-        base.join("Midulive").join("config.json")
+        if let Ok(custom) = std::fs::read_to_string(Self::dir_override_file()) {
+            let trimmed = custom.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed).join("config.json");
+            }
+        }
+        Self::default_dir().join("config.json")
     }
 
     pub fn load() -> Self {

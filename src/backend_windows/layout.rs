@@ -1,4 +1,5 @@
 //! Dimensions are logical GPUI pixels, including at non-default display scales.
+#![allow(dead_code)]
 const MIN_WIDTHS: [f32; 5] = [160., 202., 242., 368., 216.];
 
 #[derive(Clone, Copy)]

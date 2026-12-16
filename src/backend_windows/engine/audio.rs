@@ -3,6 +3,9 @@
 //! Both objects stay on the session thread. The native crate owns COM, native
 //! buffers, conversion and transform lifetime; this application contains no FFI.
 pub use platform_windows::{AacEncoder, WasapiCapture};
+use super::voice::{Limiter, VoiceChain};
+#[cfg(test)]
+use super::voice::LIMITER_CEILING;
 
 /// Input (0) and system output (1) controls, matching the Mac 0..2 volume range.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -35,13 +38,36 @@ pub struct AudioMixer {
     controls: AudioControls,
     peaks: [[f32; 2]; 2],
     mix_peak: f32,
+    voice_processing: bool,
+    voice_chain: VoiceChain,
+    limiter: Limiter,
 }
 
 impl AudioMixer {
     const FRAMES: usize = 96_000;
 
     pub fn new(origin_ns: u64) -> Self {
-        Self { origin_ns, emitted: 0, accepted_end: [0; 2], pending: std::array::from_fn(|_| vec![0.0; Self::FRAMES * 2]), controls: AudioControls::default(), peaks: [[0.0; 2]; 2], mix_peak: 0.0 }
+        Self {
+            origin_ns,
+            emitted: 0,
+            accepted_end: [0; 2],
+            pending: std::array::from_fn(|_| vec![0.0; Self::FRAMES * 2]),
+            controls: AudioControls::default(),
+            peaks: [[0.0; 2]; 2],
+            mix_peak: 0.0,
+            voice_processing: false,
+            voice_chain: VoiceChain::default(),
+            limiter: Limiter::default(),
+        }
+    }
+
+    /// Enables microphone high-pass + compressor and master -1 dBFS lookahead limiter.
+    pub fn set_voice_processing(&mut self, enabled: bool) {
+        if self.voice_processing != enabled {
+            self.voice_processing = enabled;
+            self.voice_chain.reset();
+            self.limiter.reset();
+        }
     }
 
     pub fn push(&mut self, source: usize, qpc_ns: u64, pcm: &[f32]) -> anyhow::Result<()> {
@@ -56,6 +82,15 @@ impl AudioMixer {
             let to = (frame as u64 % Self::FRAMES as u64) as usize * 2;
             self.pending[source][to] = pcm[from];
             self.pending[source][to + 1] = pcm[from + 1];
+        }
+        if self.voice_processing && source == 0 && end > first {
+            for frame in first..end {
+                let idx = (frame as u64 % Self::FRAMES as u64) as usize * 2;
+                let mut pair = [[self.pending[0][idx], self.pending[0][idx + 1]]];
+                self.voice_chain.process(&mut pair);
+                self.pending[0][idx] = pair[0][0];
+                self.pending[0][idx + 1] = pair[0][1];
+            }
         }
         self.accepted_end[source] = end;
         Ok(())
@@ -101,6 +136,18 @@ impl AudioMixer {
                 }
                 self.mix_peak = self.mix_peak.max(mixed.abs());
                 pcm.push(mixed.clamp(-1.0, 1.0));
+            }
+        }
+        if self.voice_processing && !pcm.is_empty() {
+            // SAFETY-free slice chunking via array conversion for Limiter::process.
+            let mut frames_buf: Vec<[f32; 2]> = pcm
+                .chunks_exact(2)
+                .map(|c| [c[0], c[1]])
+                .collect();
+            self.limiter.process(&mut frames_buf);
+            for (dst, src) in pcm.chunks_exact_mut(2).zip(frames_buf) {
+                dst[0] = src[0];
+                dst[1] = src[1];
             }
         }
         self.emitted += frames as u64;
@@ -170,5 +217,16 @@ mod tests {
         assert_eq!(off.take(4), vec![0.0; 8]);
         assert!(off.push(0, 3_000_000_000, &[0.5; 2]).is_err());
         assert_eq!(off.take(1), vec![0.0; 2]);
+    }
+
+    #[test]
+    fn voice_processing_limits_master_peaks_below_ceiling() {
+        let mut mixer = AudioMixer::new(0);
+        mixer.set_voice_processing(true);
+        let loud = vec![0.99f32; 480 * 2];
+        mixer.push(0, 0, &loud).unwrap();
+        mixer.push(1, 0, &loud).unwrap();
+        let out = mixer.take(480);
+        assert!(out.iter().all(|&s| s.abs() <= LIMITER_CEILING + 0.002));
     }
 }

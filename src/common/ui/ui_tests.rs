@@ -719,6 +719,7 @@ fn status_bar_numbers_keep_their_width(cx: &mut TestAppContext) {
     main.update(&mut vcx, |m, _| m.engine.shutdown());
 }
 
+#[cfg(target_os = "macos")]
 #[gpui_kit::test]
 #[cfg_attr(not(debug_assertions), ignore = "usa el selector del botón")]
 fn resync_button_realigns_a_running_broadcast_twice(cx: &mut TestAppContext) {

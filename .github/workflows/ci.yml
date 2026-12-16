@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+    branches: [main, addWindowsSupport]
+  pull_request:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Check workspace (Windows)
+        run: cargo check --workspace --all-targets --locked
+      - name: Test workspace (Windows)
+        run: cargo test --workspace --locked
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Check workspace (macOS)
+        run: cargo check --workspace --all-targets --locked
+      - name: Test workspace (macOS)
+        run: cargo test --workspace --locked

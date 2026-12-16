@@ -1,8 +1,23 @@
 //! Pure CPU scene foundation; no capture, rasterization, effects, or GPU ownership.
-use crate::config::{Canvas, Mask, Scene, Source, SourceKind, contain};
+#![allow(dead_code)]
+pub mod chat_feed;
+pub mod twitch_alerts;
+use crate::config::{Canvas, Countdown, Mask, Scene, Source, SourceKind, contain};
 use anyhow::{Result, ensure};
 use platform_windows::CapturedVideo;
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, path::Path, sync::Arc};
+
+pub fn image_size(path: &Path) -> Option<(u32, u32)> {
+    image::image_dimensions(path).ok()
+}
+
+pub fn countdown_size(countdown: &Countdown) -> Option<(f32, f32)> {
+    let chars = (countdown.style.prefix.chars().count() + 6).max(5) as f32;
+    let size = countdown.style.size.max(12.0);
+    let h = (size * 1.35).ceil();
+    let w = (chars * size * 0.62 + 24.0).ceil();
+    Some((w, h))
+}
 
 /// Compose in scene order onto opaque black. Layout coordinates are output pixels.
 /// The caller gates enabled canvases and supplies already orientation-correct frames.

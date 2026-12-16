@@ -7,7 +7,10 @@
 //! - Detección de saturación en la entrada: lo que ya llega recortado del micro
 //!   o de la interfaz no se puede reparar, sólo avisar.
 
+#[cfg(target_os = "macos")]
 use super::audio::SAMPLE_RATE;
+#[cfg(target_os = "windows")]
+use platform_windows::AUDIO_SAMPLE_RATE as SAMPLE_RATE;
 use std::collections::VecDeque;
 
 const CHANNELS: usize = 2;
@@ -35,7 +38,9 @@ const LIMITER_RELEASE_MS: f32 = 80.0;
 
 /// Una muestra a 0 dBFS (o más): el convertidor del micro o de la interfaz ya
 /// no tiene margen. Un recorte aplana la onda durante varias muestras seguidas.
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 const CLIP_LEVEL: f32 = 0.999;
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 const CLIP_RUN: u8 = 3;
 
 /// Coeficiente de un filtro de un polo con la constante de tiempo dada.
@@ -172,12 +177,14 @@ impl VoiceChain {
 }
 
 /// Cuenta los recortes de la señal tal como llega del dispositivo.
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 #[derive(Clone, Copy, Default)]
 pub struct ClipDetector {
     /// Muestras seguidas a 0 dBFS por canal.
     run: [u8; CHANNELS],
 }
 
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 impl ClipDetector {
     pub fn reset(&mut self) {
         self.run = [0; CHANNELS];

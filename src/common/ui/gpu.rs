@@ -150,6 +150,8 @@ fn stages(s: &Stats, configured: EncoderKind, cx: &App) -> Div {
     };
     let (composition, composition_level) = match &s.gpu.renderer {
         Renderer::Metal { name, .. } => (format!("Metal · {name}"), Level::Ok),
+        #[cfg(target_os = "windows")]
+        Renderer::D3d11 { adapter } => (format!("D3D11 · {}", adapter.name), Level::Ok),
         Renderer::Pending => (tr("Sin componer todavía", "Not compositing yet").into(), Level::Ok),
         Renderer::Failed => (tr("Sin GPU: no se pudo crear el dispositivo Metal", "No GPU: could not create the Metal device").into(), Level::Bad),
     };
@@ -181,8 +183,22 @@ fn stages(s: &Stats, configured: EncoderKind, cx: &App) -> Div {
     let thermal = match s.gpu.thermal {
         Thermal::Nominal => ("Normal", Level::Ok),
         Thermal::Fair => (tr("Algo elevada", "Slightly elevated"), Level::Ok),
-        Thermal::Serious => (tr("Alta: macOS reduce el rendimiento", "High: macOS reduces performance"), Level::Warn),
-        Thermal::Critical => (tr("Crítica: macOS reduce mucho el rendimiento", "Critical: macOS greatly reduces performance"), Level::Bad),
+        Thermal::Serious => (
+            if cfg!(target_os = "windows") {
+                tr("Alta: el sistema reduce el rendimiento", "High: system reduces performance")
+            } else {
+                tr("Alta: macOS reduce el rendimiento", "High: macOS reduces performance")
+            },
+            Level::Warn,
+        ),
+        Thermal::Critical => (
+            if cfg!(target_os = "windows") {
+                tr("Crítica: el sistema reduce mucho el rendimiento", "Critical: system greatly reduces performance")
+            } else {
+                tr("Crítica: macOS reduce mucho el rendimiento", "Critical: macOS greatly reduces performance")
+            },
+            Level::Bad,
+        ),
     };
     v_flex()
         .text_sm()
@@ -203,14 +219,25 @@ fn stages(s: &Stats, configured: EncoderKind, cx: &App) -> Div {
 }
 
 fn encoder_name(kind: EncoderKind, status: Option<&EncoderStatus>) -> String {
-    let base = match kind {
-        EncoderKind::H264Hardware => "VideoToolbox H.264",
-        EncoderKind::HevcHardware => "VideoToolbox HEVC",
-        EncoderKind::H264Software => tr("VideoToolbox H.264 por software (CPU)", "VideoToolbox H.264 software (CPU)"),
+    let base = if cfg!(target_os = "windows") {
+        match kind {
+            EncoderKind::H264Hardware => "Media Foundation H.264",
+            EncoderKind::HevcHardware => "Media Foundation HEVC",
+            EncoderKind::Av1Hardware => "Media Foundation AV1",
+            EncoderKind::H264Software => tr("Media Foundation H.264 por software (CPU)", "Media Foundation H.264 software (CPU)"),
+        }
+    } else {
+        match kind {
+            EncoderKind::H264Hardware => "VideoToolbox H.264",
+            EncoderKind::HevcHardware => "VideoToolbox HEVC",
+            EncoderKind::Av1Hardware => "AV1",
+            EncoderKind::H264Software => tr("VideoToolbox H.264 por software (CPU)", "VideoToolbox H.264 software (CPU)"),
+        }
     };
+    let hw_tag = if cfg!(target_os = "windows") { "GPU" } else { "Media Engine" };
     match (kind, status.and_then(|s| s.hardware)) {
         (EncoderKind::H264Software, _) => base.into(),
-        (_, Some(true)) => format!("{base} · hardware (Media Engine)"),
+        (_, Some(true)) => format!("{base} · hardware ({hw_tag})"),
         (_, Some(false)) => trf!("{base} · ¡en la CPU!", "{base} · on the CPU!"),
         (_, None) => format!("{base} · hardware"),
     }

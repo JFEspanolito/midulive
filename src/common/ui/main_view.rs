@@ -42,7 +42,7 @@ use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _, TitleBar,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _,
     WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::*;
@@ -192,7 +192,7 @@ pub struct MainView {
     /// Cuentas atrás en marcha en el último tick: al terminar una cambia su botón.
     running_countdowns: Vec<u64>,
     /// Captura de los botones extra del ratón; se crea al asignar el primero.
-    mouse_hook: Option<::platform::input::MouseButtonHook>,
+    mouse_hook: Option<crate::platform_ui::MouseButtonHook>,
     /// Ajustes → Ratón espera a que se pulse el botón que se va a asignar.
     pub mouse_learning: bool,
     /// Escena en pantalla y la anterior, para «volver a la escena de antes».
@@ -330,7 +330,7 @@ impl MainView {
         if !self.probing.swap(true, std::sync::atomic::Ordering::AcqRel) {
             let (engine, slot, probing) = (self.engine.clone(), self.device_probe.clone(), self.probing.clone());
             cx.background_spawn(async move {
-                objc2::rc::autoreleasepool(|_| {
+                crate::platform_ui::with_autorelease_pool(|| {
                     // Sigue al micro elegido cuando se enchufa y vuelve al predeterminado si se desenchufa.
                     engine.check_audio_devices();
                     *slot.lock() = Some((devices::list_microphones(), devices::default_microphone()));
@@ -656,11 +656,11 @@ impl MainView {
     /// antes, sin UUID, lo toman de la pantalla que tienen si está conectada.
     /// No es una edición: no deja paso de deshacer.
     fn sync_displays(&mut self, cx: &mut Context<Self>) {
-        let ids = ::platform::cg::active_displays();
+        let ids = crate::platform_ui::active_displays();
         if ids == self.displays_seen {
             return;
         }
-        let displays: Vec<(u32, String)> = ids.iter().map(|&id| (id, ::platform::cg::display_uuid(id))).collect();
+        let displays: Vec<(u32, String)> = ids.iter().map(|&id| (id, crate::platform_ui::display_uuid(id))).collect();
         self.displays_seen = ids;
         let mut changed = false;
         for source in self.config.scenes.iter_mut().flat_map(|s| &mut s.sources) {
@@ -982,7 +982,7 @@ impl MainView {
         // En los tests no se toca el ratón del sistema.
         if self.mouse_hook.is_none() && wanted && !cfg!(test) {
             let (tx, rx) = async_channel::unbounded::<i64>();
-            self.mouse_hook = Some(::platform::input::MouseButtonHook::start(move |button| {
+            self.mouse_hook = Some(crate::platform_ui::MouseButtonHook::start(move |button| {
                 let _ = tx.try_send(button);
             }));
             cx.spawn(async move |this, cx| {
@@ -2040,7 +2040,11 @@ impl Render for TopBar {
                 .child(div().size(px(7.)).rounded_full().bg(color))
                 .child(label)
         };
-        TitleBar::new()
+        #[cfg(target_os = "macos")]
+        let top_bar = TitleBar::new();
+        #[cfg(target_os = "windows")]
+        let top_bar = h_flex().w_full().justify_between().items_center().px_3();
+        top_bar
             .h(px(TOP_HEIGHT))
             .bg(theme.title_bar)
             .border_b_1()
@@ -2517,7 +2521,10 @@ impl Render for PreviewView {
                             move |_, rects, window, cx| {
                                 for (canvas, rect) in &rects {
                                     if let Some((_, frame)) = frames.iter().find(|(c, _)| c == canvas) {
+                                        #[cfg(target_os = "macos")]
                                         window.paint_surface(*rect, frame.0.clone());
+                                        #[cfg(target_os = "windows")]
+                                        let _ = window.paint_image(*rect, *rect, gpui_kit::Corners::default(), frame.to_render_image(), 0, false);
                                     }
                                 }
                                 if rects.len() > 1 {
@@ -3605,10 +3612,21 @@ impl Dock {
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .truncate()
-                    .child(tr(
-                        "Todo lo que suena en el Mac (excepto Midulive)",
-                        "Everything playing on the Mac (except Midulive)",
-                    ))
+                    .child(if cfg!(target_os = "windows") {
+                        devices::name_from_unique_id(audio.system_device.as_deref().unwrap_or("")).unwrap_or_else(|| {
+                            tr(
+                                "Todo lo que suena en el PC (excepto Midulive)",
+                                "Everything playing on the PC (except Midulive)",
+                            )
+                            .to_string()
+                        })
+                    } else {
+                        tr(
+                            "Todo lo que suena en el Mac (excepto Midulive)",
+                            "Everything playing on the Mac (except Midulive)",
+                        )
+                        .to_string()
+                    })
                     .into_any_element(),
                 audio.system_enabled,
                 audio.system_muted,
