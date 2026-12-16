@@ -1562,6 +1562,29 @@ impl SettingsView {
                 ],
                 cx,
             ))
+            .child({
+                static CONFIG_PATH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+                let config_path = crate::config::Config::path();
+                let path_text = CONFIG_PATH
+                    .get_or_init(|| config_path.display().to_string())
+                    .as_str();
+                let reveal = config_path.clone();
+                group(
+                    tr("Configuración", "Configuration"),
+                    [row(
+                        tr("Archivo de configuración", "Configuration file"),
+                        Some(path_text),
+                        Button::new("reveal-config-path")
+                            .small()
+                            .outline()
+                            .icon(IconName::FolderOpen)
+                            .label(tr("Abrir carpeta", "Open folder"))
+                            .on_click(move |_, _, cx| cx.reveal_path(&reveal)),
+                        cx,
+                    )],
+                    cx,
+                )
+            })
             .child(
                 v_flex()
                     .gap_2()
