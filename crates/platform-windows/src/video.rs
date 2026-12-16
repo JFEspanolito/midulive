@@ -20,28 +20,56 @@ pub struct EncodedVideo {
     pub keyframe: bool,
 }
 
-/// Discovered H.264 encoder transform capability.
+/// Supported video codec families for Windows Media Foundation encoding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VideoCodecKind {
+    H264,
+    Hevc,
+    Av1,
+}
+
+impl VideoCodecKind {
+    fn mf_subtype(self) -> windows::core::GUID {
+        match self {
+            Self::H264 => MFVideoFormat_H264,
+            Self::Hevc => MFVideoFormat_HEVC,
+            Self::Av1 => MFVideoFormat_AV1,
+        }
+    }
+}
+
+/// Discovered video encoder transform capability.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VideoEncoderInfo {
     pub name: String,
     pub hardware: bool,
+    pub codec: VideoCodecKind,
 }
 
-/// Lists available H.264 hardware encoders followed by the built-in software encoder.
-pub fn available_video_encoders() -> Result<Vec<VideoEncoderInfo>> {
+/// Lists available hardware encoders for `codec`, plus the software H.264 fallback when `H264`.
+pub fn available_encoders_for(codec: VideoCodecKind) -> Result<Vec<VideoEncoderInfo>> {
     let _runtime = MediaRuntime::new()?;
-    let mut encoders = enumerate_hardware_h264_activates()?
+    let mut encoders = enumerate_hardware_activates(codec)?
         .into_iter()
         .map(|(name, _)| VideoEncoderInfo {
             name,
             hardware: true,
+            codec,
         })
         .collect::<Vec<_>>();
-    encoders.push(VideoEncoderInfo {
-        name: "Microsoft H.264 Software Encoder".to_string(),
-        hardware: false,
-    });
+    if codec == VideoCodecKind::H264 {
+        encoders.push(VideoEncoderInfo {
+            name: "Microsoft H.264 Software Encoder".to_string(),
+            hardware: false,
+            codec: VideoCodecKind::H264,
+        });
+    }
     Ok(encoders)
+}
+
+/// Lists available H.264 hardware encoders followed by the built-in software encoder.
+pub fn available_video_encoders() -> Result<Vec<VideoEncoderInfo>> {
+    available_encoders_for(VideoCodecKind::H264)
 }
 
 struct MediaRuntime {
@@ -106,7 +134,7 @@ impl VideoEncoder {
     /// Bitrate is expressed in bits per second. Only even, bounded output dimensions are accepted.
     /// Uses the built-in software H.264 encoder.
     pub fn new(width: u32, height: u32, fps: u32, bitrate: u32) -> Result<Self> {
-        Self::new_internal(width, height, fps, bitrate, None)
+        Self::new_internal(width, height, fps, bitrate, VideoCodecKind::H264, None)
     }
 
     /// Creates an encoder that prefers a D3D11 hardware H.264 MFT (NVENC, QSV, AMF) sharing
@@ -118,7 +146,27 @@ impl VideoEncoder {
         bitrate: u32,
         capture: Option<&crate::desktop::DesktopCapture>,
     ) -> Result<Self> {
-        Self::new_internal(width, height, fps, bitrate, capture.map(|c| c.device()))
+        Self::new_internal(
+            width,
+            height,
+            fps,
+            bitrate,
+            VideoCodecKind::H264,
+            capture.map(|c| c.device()),
+        )
+    }
+
+    /// Creates an encoder for `codec` (H.264, HEVC, or AV1) on `device`.
+    /// Falls back to software H.264 only when `codec == VideoCodecKind::H264`.
+    pub fn new_for_codec(
+        width: u32,
+        height: u32,
+        fps: u32,
+        bitrate: u32,
+        codec: VideoCodecKind,
+        device: Option<&ID3D11Device>,
+    ) -> Result<Self> {
+        Self::new_internal(width, height, fps, bitrate, codec, device)
     }
 
     /// Creates an encoder that prefers a D3D11 hardware H.264 MFT (NVENC, QSV, AMF) on `device`
@@ -130,7 +178,7 @@ impl VideoEncoder {
         bitrate: u32,
         device: Option<&ID3D11Device>,
     ) -> Result<Self> {
-        Self::new_internal(width, height, fps, bitrate, device)
+        Self::new_internal(width, height, fps, bitrate, VideoCodecKind::H264, device)
     }
 
     fn new_internal(
@@ -138,6 +186,7 @@ impl VideoEncoder {
         height: u32,
         fps: u32,
         bitrate: u32,
+        codec: VideoCodecKind,
         device: Option<&ID3D11Device>,
     ) -> Result<Self> {
         if width < 16
@@ -153,10 +202,10 @@ impl VideoEncoder {
         }
         let runtime = MediaRuntime::new()?;
         if let Some(d3d11_device) = device {
-            if let Ok(activates) = enumerate_hardware_h264_activates() {
+            if let Ok(activates) = enumerate_hardware_activates(codec) {
                 for (name, activate) in activates {
                     if let Ok((transform, event_generator, device_manager)) =
-                        init_hardware_transform(&activate, d3d11_device, width, height, fps, bitrate)
+                        init_hardware_transform(&activate, d3d11_device, width, height, fps, bitrate, codec)
                     {
                         let mut encoder = Self {
                             transform,
@@ -184,11 +233,17 @@ impl VideoEncoder {
                 }
             }
         }
+        if codec != VideoCodecKind::H264 {
+            return Err(Error::new(
+                E_FAIL,
+                "Requested hardware codec (HEVC/AV1) has no available hardware MFT",
+            ));
+        }
 
         // SAFETY: COM/MF are initialized and all references remain owned on this thread.
         let transform: IMFTransform =
             unsafe { CoCreateInstance(&CMSH264EncoderMFT, None, CLSCTX_INPROC_SERVER)? };
-        configure_h264_transform(&transform, width, height, fps, bitrate)?;
+        configure_codec_transform(&transform, width, height, fps, bitrate, VideoCodecKind::H264)?;
         let mut encoder = Self {
             transform,
             event_generator: None,
@@ -651,10 +706,10 @@ impl VideoEncoder {
     }
 }
 
-fn enumerate_hardware_h264_activates() -> Result<Vec<(String, IMFActivate)>> {
+fn enumerate_hardware_activates(codec: VideoCodecKind) -> Result<Vec<(String, IMFActivate)>> {
     let output_type = MFT_REGISTER_TYPE_INFO {
         guidMajorType: MFMediaType_Video,
-        guidSubtype: MFVideoFormat_H264,
+        guidSubtype: codec.mf_subtype(),
     };
     let mut activates_ptr: *mut Option<IMFActivate> = std::ptr::null_mut();
     let mut count = 0u32;
@@ -709,6 +764,7 @@ fn init_hardware_transform(
     height: u32,
     fps: u32,
     bitrate: u32,
+    codec: VideoCodecKind,
 ) -> Result<(
     IMFTransform,
     Option<IMFMediaEventGenerator>,
@@ -737,7 +793,7 @@ fn init_hardware_transform(
             MFT_MESSAGE_SET_D3D_MANAGER,
             device_manager.as_raw() as usize,
         )?;
-        configure_h264_transform(&transform, width, height, fps, bitrate)?;
+        configure_codec_transform(&transform, width, height, fps, bitrate, codec)?;
         let event_generator = if is_async {
             Some(transform.cast::<IMFMediaEventGenerator>()?)
         } else {
@@ -747,30 +803,35 @@ fn init_hardware_transform(
     }
 }
 
-fn configure_h264_transform(
+fn configure_codec_transform(
     transform: &IMFTransform,
     width: u32,
     height: u32,
     fps: u32,
     bitrate: u32,
+    codec: VideoCodecKind,
 ) -> Result<()> {
-    if let Ok(codec) = transform.cast::<ICodecAPI>() {
+    if let Ok(codec_api) = transform.cast::<ICodecAPI>() {
         // SAFETY: UInt32 variants contain no borrowed pointer or allocation. Static codec options
-        // are set before media negotiation. Baseline plus zero B pictures keeps PTS and DTS equal.
+        // are set before media negotiation.
         unsafe {
-            let _ = codec.SetValue(&CODECAPI_AVEncCommonRateControlMode, &uint_variant(0));
-            let _ = codec.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &uint_variant(bitrate));
-            let _ = codec.SetValue(&CODECAPI_AVEncMPVGOPSize, &uint_variant(fps * 2));
-            let _ = codec.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &uint_variant(0));
+            let _ = codec_api.SetValue(&CODECAPI_AVEncCommonRateControlMode, &uint_variant(0));
+            let _ = codec_api.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &uint_variant(bitrate));
+            let _ = codec_api.SetValue(&CODECAPI_AVEncMPVGOPSize, &uint_variant(fps * 2));
+            if codec == VideoCodecKind::H264 {
+                let _ = codec_api.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &uint_variant(0));
+            }
         }
     }
-    // SAFETY: media types hold only validated integer attributes and known GUIDs. The H.264 MFT
-    // requires its output type before its NV12 input type.
+    // SAFETY: media types hold only validated integer attributes and known GUIDs.
+    // MFTs require output type before NV12 input type.
     unsafe {
         let output = MFCreateMediaType()?;
-        set_video_type(&output, &MFVideoFormat_H264, width, height, fps)?;
+        set_video_type(&output, &codec.mf_subtype(), width, height, fps)?;
         output.SetUINT32(&MF_MT_AVG_BITRATE, bitrate)?;
-        let _ = output.SetUINT32(&MF_MT_MPEG2_PROFILE, 66);
+        if codec == VideoCodecKind::H264 {
+            let _ = output.SetUINT32(&MF_MT_MPEG2_PROFILE, 66);
+        }
         transform.SetOutputType(0, &output, 0)?;
         let input = MFCreateMediaType()?;
         set_video_type(&input, &MFVideoFormat_NV12, width, height, fps)?;
@@ -1047,6 +1108,8 @@ mod tests {
             encoders.iter().any(|e| !e.hardware),
             "software fallback encoder must always be listed"
         );
+        let _hevc = available_encoders_for(VideoCodecKind::Hevc).unwrap();
+        let _av1 = available_encoders_for(VideoCodecKind::Av1).unwrap();
         let mut device = None;
         let mut context = None;
         // SAFETY: creating a local hardware D3D11 device for test validation.

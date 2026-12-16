@@ -211,9 +211,19 @@ pub enum EncoderKind {
     H264Software,
     /// HEVC por hardware (Enhanced RTMP; sólo algunas plataformas).
     HevcHardware,
+    /// AV1 por hardware (Enhanced RTMP / MP4 en GPUs compatibles).
+    Av1Hardware,
 }
 
 impl EncoderKind {
+    #[cfg(target_os = "windows")]
+    pub const ALL: [EncoderKind; 4] = [
+        EncoderKind::H264Hardware,
+        EncoderKind::H264Software,
+        EncoderKind::HevcHardware,
+        EncoderKind::Av1Hardware,
+    ];
+    #[cfg(not(target_os = "windows"))]
     pub const ALL: [EncoderKind; 3] =
         [EncoderKind::H264Hardware, EncoderKind::H264Software, EncoderKind::HevcHardware];
 
@@ -224,6 +234,7 @@ impl EncoderKind {
                 EncoderKind::H264Hardware => "Media Foundation H.264 (hardware)",
                 EncoderKind::H264Software => "Media Foundation H.264 (software)",
                 EncoderKind::HevcHardware => "Media Foundation HEVC (hardware, Enhanced RTMP)",
+                EncoderKind::Av1Hardware => "Media Foundation AV1 (hardware, Enhanced RTMP)",
             }
         }
         #[cfg(not(target_os = "windows"))]
@@ -231,11 +242,16 @@ impl EncoderKind {
             EncoderKind::H264Hardware => "Apple VT H.264 (hardware)",
             EncoderKind::H264Software => "Apple VT H.264 (software)",
             EncoderKind::HevcHardware => "Apple VT HEVC (hardware, Enhanced RTMP)",
+            EncoderKind::Av1Hardware => "AV1 (hardware)",
         }
     }
 
     pub fn is_hevc(self) -> bool {
         matches!(self, EncoderKind::HevcHardware)
+    }
+
+    pub fn is_av1(self) -> bool {
+        matches!(self, EncoderKind::Av1Hardware)
     }
 }
 

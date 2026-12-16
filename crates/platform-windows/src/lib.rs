@@ -85,7 +85,10 @@ pub use desktop::{CapturedVideo, DesktopCapture, DisplayInfo, GpuBgraFrame, desk
 pub use gpu_processor::{GpuNv12Frame, GpuVideoProcessor};
 pub use mp4::Mp4Writer;
 pub use text::{TextRasterizer, TextStyle};
-pub use video::{EncodedVideo, VideoEncoder, VideoEncoderInfo, available_video_encoders};
+pub use video::{
+    EncodedVideo, VideoCodecKind, VideoEncoder, VideoEncoderInfo, available_encoders_for,
+    available_video_encoders,
+};
 
 struct Gpu {
     back_buffer: Option<ID3D11Texture2D>,
